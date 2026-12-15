@@ -125,7 +125,7 @@ The agent records a verdict of `PASS`, `FAIL` or `NEEDS_REVIEW` with concise fin
 
 ## Planned technology
 
-Python, Strands Agents, AWS Bedrock AgentCore Runtime and Gateway (MCP), Claude via Amazon Bedrock, OpenAI Image API and Amazon S3. Development and deployment will initially be manual, using local tools, the standard AWS CLI and AWS Console. No CI/CD pipeline, hosted web frontend, database or multiple agents are required for the initial version.
+Python, Strands Agents, AWS Bedrock AgentCore Runtime and Gateway (MCP), Claude via Amazon Bedrock, OpenAI Image API and Amazon S3. Development is cloud-first: edit and package source on Windows, deploy with standard AWS CLI/Boto3 or Console, and execute all real agent, MCP and image-generation integration tests in AWS. No local agent runtime is required. No CI/CD pipeline, hosted web frontend, database or multiple agents are required for the initial version.
 
 This is a standalone internal content creation tool, separate from the existing AFL Video Platform. Team definitions are reusable across scenarios, and the design is intended to support additional sports in the future.
 
@@ -151,12 +151,12 @@ git clone https://github.com/rorygleeson/afl-video-platform-template-creation-ag
 cd afl-video-platform-template-creation-agent
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install strands-agents bedrock-agentcore boto3 openai pillow pydantic mcp httpx pytest
+.\.venv\Scripts\python.exe -m pip install boto3
 aws configure list-profiles
 aws sts get-caller-identity
 ```
 
-If already cloned, use the existing folder and run `git pull` instead. Use an existing authorised AWS profile; for an IAM Identity Center profile run `aws sso login --profile PROFILE` first. Set `$env:AWS_PROFILE = "PROFILE"` if needed. Activation of the virtual environment is optional when using the full Python path. Once implemented, use pinned requirements rather than the provisional package list above.
+If already cloned, use the existing folder and run `git pull` instead. Reuse a suitable existing AWS CLI profile or configure a dedicated non-root IAM user profile with `aws configure --profile afl-dev`. The agreed initial approach permits long-lived IAM keys for laptop development; they carry additional risk, so use scoped permissions, keep keys out of source and logs, and revoke unused keys. Do not change existing production credentials. SSO can be adopted later without changing the code. Set `$env:AWS_PROFILE = "afl-dev"` (or the existing profile name) and `$env:AWS_DEFAULT_REGION = "ap-southeast-2"`, then rerun `aws sts get-caller-identity`. Activation of the virtual environment is optional when using the full Python path. Once implemented, install pinned dependencies with `python -m pip install -r requirements.txt` in the active virtual environment. The root requirements file is laptop-only; no Strands, AgentCore SDK, OpenAI SDK, MCP client or Pillow installation is needed in the laptop environment.
 
 **Verify:** Python and imports work; STS returns the intended AWS account and identity. Do not share credentials or commit keys, .env files, generated images or private references to this public repository.
 
@@ -196,27 +196,27 @@ Create service-specific IAM roles with the documented trust policies and least-p
 
 Provision roles as each component is implemented; avoid broad administrator permissions for service execution. Confirm model access with a real small inference request, not just model listing. AWS resources and API calls may incur charges.
 
-### 3. Build and test the image editor locally
+### 3. Build and deploy the image editor to Lambda
 
 Prepare three approved default PNGs and reusable kit reference images plus team configuration (team ID, colours, pattern, shorts, reference filenames, specific instructions). Proposed first team: Richmond, because its sash tests reference fidelity. Keep original and approved references immutable.
 
 Build a Python OpenAI editing tool using the default scene and relevant approved kit references. Use a mask where appropriate; preserve original framing, pose, background, ball, goalposts and head mask. Check actual model-supported output sizes and confirm compatibility with the platform's 1080 x 1920 portrait requirement without stretching or cropping away scene content. Do not claim exact resolution or model compatibility until tested.
 
-Planned command: `python -m scripts.smoke_test image --team richmond --scene scene1`.
+Package the Lambda handler and OpenAI SDK using Lambda-compatible Linux wheels. Deploy with the dedicated Lambda role, S3 workspace and secret. Upload a pilot manifest, three inputs and approved references, then invoke Lambda directly with an authorised test attempt. Planned laptop command: `python -m scripts.smoke_test image --team richmond --scene scene1` (invokes AWS Lambda through Boto3, not OpenAI locally).
 
-**Exit:** one visually satisfactory candidate saved locally; technical size/format checks pass.
+**Exit:** one visually satisfactory candidate saved to S3 and downloaded for inspection; technical size/format checks pass.
 
-### 4. Build and test Claude visual validation
+### 4. Verify Bedrock and build Claude visual validation
 
 Use an image-capable Claude model via Amazon Bedrock (Converse or the Strands Bedrock model interface). Supply original, approved kit reference(s) and candidate, clearly identifying their roles. Return schema-validated JSON with verdict PASS/FAIL/NEEDS_REVIEW, issues and correction instructions. Python checks response structure, dimensions and format; visual judgment remains Claude's responsibility, not pixel-difference comparison.
 
-Planned command: `python -m scripts.smoke_test validation --team richmond --scene scene1`.
+First verify Bedrock model access using a small Boto3 Converse request from the laptop; inference executes in Bedrock and requires no Strands or local model. Build the validator for the Runtime package and test its actual structured verdicts through the deployed Runtime in step 7. Planned command: `python -m scripts.smoke_test validation --team richmond --scene scene1` (invokes deployed Runtime validation using a developer-only test operation; no OpenAI regeneration).
 
 Test approved examples and known-bad examples (wrong sash, wrong shorts, altered mask, extra ball, changed background and ambiguous kit). Record expected and actual verdicts; improve instructions before scaling. PASS is not human approval.
 
-### 5. Implement the Strands agent locally
+### 5. Write the Strands agent source for Runtime
 
-One Python/Strands agent prepares editing instructions, invokes the image tool, visually reviews the result and decides how to correct it. Python manages the finite team x scene worklist, attempt limit, progress, checkpointing and approved asset protection. Default maximum is three total generation attempts per image; validation retries do not require generating a new image. Missing references or unresolved visual failures are flagged for human review.
+Write the source files on Windows without installing or running Strands locally. Package dependencies for AWS separately. One Python/Strands agent prepares editing instructions, invokes the image tool, visually reviews the result and decides how to correct it. Python manages the finite team x scene worklist, attempt limit, progress, checkpointing and approved asset protection. Default maximum is three total generation attempts per image; validation retries do not require generating a new image. Missing references or unresolved visual failures are flagged for human review.
 
 Cost tracking is informational: accumulate OpenAI and Bedrock token/image usage and configured model rates, report running and final USD estimates separately and combined; label missing usage as unknown rather than zero. Exclude other AWS service costs unless measured. No budgets, reservations, spending authorisation or cost-based stopping.
 
@@ -228,11 +228,11 @@ Implement the OpenAI editor as a Lambda target behind Gateway. Runtime uses a Si
 
 Tool contract: generate_team_image(run_id, team_id, scene_id, attempt_id, editing_instructions). Return status, candidate S3 key, attempt ID, available usage and error details. Validate identifiers against the run manifest, enforce attempt ownership and prevent arbitrary S3 key access. Use the actual Gateway-discovered tool name.
 
-Package Lambda with compatible Python dependencies, configure execution role, secret/bucket settings and a timeout suitable for image requests. Create Gateway in the AWS Console with IAM inbound authentication and attach the Lambda target with its tool schema. Verify the MCP list-tools and call-tool flow using a single pilot image. Do not assume the Gateway request timeout supports the chosen image model latency; test it and adapt if needed.
+Package Lambda with compatible Python dependencies, configure execution role, secret/bucket settings and a timeout suitable for image requests. Create Gateway in the AWS Console with IAM inbound authentication and attach the Lambda target with its tool schema. Verify target creation and Lambda permissions first, then test MCP discovery and invocation from the deployed Runtime in step 7. No local MCP client/server is required. Do not assume the Gateway request timeout supports the chosen image model latency; test it and adapt if needed.
 
 ### 7. Deploy AgentCore Runtime
 
-Use manual code deployment (ZIP if supported for the selected region/runtime configuration), with Linux-compatible dependencies for the required architecture; use WSL or appropriate cross-platform wheel packaging if needed. No CI/CD is planned. Configure the Runtime entry point, execution role, workspace bucket, Gateway endpoint and Claude model ID. Use IAM SigV4 from the laptop. Upload the package to the deployment prefix, create/update the Runtime via Console or Boto3 and verify a simple invocation and CloudWatch logs before triggering paid generation.
+Use manual code deployment (ZIP if supported for the selected region/runtime configuration), with Linux-compatible dependencies for the required architecture; use WSL or appropriate cross-platform wheel packaging if needed. No CI/CD is planned. Configure the Runtime entry point, execution role, workspace bucket, Gateway endpoint and Claude model ID. Use IAM SigV4 from the laptop. Upload the package to the deployment prefix, create/update the Runtime via Console or Boto3 and verify a simple invocation and CloudWatch logs before triggering paid generation. Then execute the validation-only smoke test, a Gateway MCP discovery/call smoke test using a fresh pilot attempt, and the full three-scene workflow in AWS. Restrict test operations to the developer invocation permission and remove them from any future shared production endpoint.
 
 For a long batch, use Runtime-supported asynchronous task tracking and S3 progress checkpoints. Return a run ID to the launcher and poll progress. Verify session lifetime, timeout and background-task behavior; resume from saved state if a session ends. Do not hold a single synchronous request open for 54 images.
 
@@ -259,9 +259,9 @@ Build a small HTML/CSS/JS interface served by a local Python process bound to lo
 
 - [ ] Local Windows environment and account verification.
 - [ ] Dedicated S3 workspace and OpenAI credentials.
-- [ ] One successful local OpenAI image edit with compatible dimensions.
+- [ ] One successful Lambda-hosted OpenAI image edit with compatible dimensions.
 - [ ] Claude correctly identifies known-good and known-bad images.
-- [ ] Local Strands agent handles three scenes, correction loop and running costs.
+- [ ] Deployed Strands agent handles three scenes, correction loop and running costs.
 - [ ] Gateway/MCP Lambda tool invocation works with scoped IAM.
 - [ ] Runtime deployment, logs and asynchronous progress verified.
 - [ ] Local CLI, human review, feedback and approved-only export implemented.
@@ -280,7 +280,7 @@ The reviewed code structure and implementation contracts follow below. Keep this
 - One Strands agent design, with a fresh bounded reasoning context per team/scene; no multi-agent framework, persistent conversation memory or autonomous 54-image conversation.
 - Sequential generation for V1. Python owns the finite worklist and state; Claude owns visual reasoning, prompt preparation and correction decisions. An agent cannot increase its attempt allowance or approve its own images.
 - One CLI, one Gateway, one Lambda tool, one Runtime, one private S3 workspace. One deployment helper with subcommands; use Console for initial IAM and secret creation. No hosted UI, CI/CD, database, queues or additional orchestration in V1.
-- Keep code reusable across local tests and deployed execution through small dependency-injected interfaces. Never invoke a real paid provider in a unit test.
+- Cloud-first execution: no local Strands agent, OpenAI editor or MCP environment. Use standard-library unittest and fake adapters for dependency-free local logic tests; run SDK-dependent integration checks in AWS. Never invoke a real paid provider in a unit test.
 
 ### Proposed repository layout
 
@@ -290,6 +290,7 @@ README.md
 requirements.txt
 run.py
 agent/
+  requirements.txt
   __init__.py
   runtime.py
   workflow.py
@@ -334,7 +335,7 @@ docs/
   (existing embedded SVG illustrations)
 ```
 
-The actual local settings file, reference images, scenario inputs, downloaded reports, candidates, deployment packages and secrets are excluded from Git. Team configuration contains approved metadata and reference identifiers, not credentials or invented kit descriptions. Add package initialisers as shown; do not import the reserved Python keyword lambda as a package. Lambda packaging copies the shared editor and its required modules alongside handler.py. Pin tested dependency versions; Lambda has its own minimal dependency set rather than installing Strands.
+The actual local settings file, reference images, scenario inputs, downloaded reports, candidates, deployment packages and secrets are excluded from Git. Team configuration contains approved metadata and reference identifiers, not credentials or invented kit descriptions. Add package initialisers as shown; do not import the reserved Python keyword lambda as a package. Lambda packaging copies the shared editor and its required modules alongside handler.py. Pin tested dependency versions separately for laptop, Runtime and Lambda. The entire Git repository is checked out locally as source, but only the selected cloud files are packaged and only laptop dependencies are installed in .venv.
 
 ### Program responsibilities and interfaces
 
@@ -356,8 +357,8 @@ The actual local settings file, reference images, scenario inputs, downloaded re
 | ui/review_server.py | Localhost-only static assets and scoped review endpoints; save candidate-specific decisions; no hosted frontend |
 | ui/review.html, review.js, styles.css | Comparison grid, enlarged previews, verdict filter, approve/reject, explicit bulk approval and written corrections |
 | scripts/deploy.py | Manual subcommands lambda, gateway, runtime; package and create/update components using Boto3; reuse existing resources and validate target account/region |
-| scripts/smoke_test.py | Explicit opt-in paid smoke tests for image generation, visual validation, local workflow, Gateway and Runtime |
-| tests/ | Offline tests with fake provider responses and mocked S3; real integration tests are not triggered by pytest |
+| scripts/smoke_test.py | Explicit opt-in AWS smoke tests for Lambda image generation, Runtime validation, Gateway and full Runtime workflow; no local agent |
+| tests/ | Offline standard-library unittest tests for pure logic and fake adapters; SDK-dependent tests execute in AWS; no paid calls in offline tests |
 
 ### Control flow and agent/tool boundary
 
@@ -402,20 +403,107 @@ Use native AgentCore asynchronous task registration/completion and S3 progress; 
 
 References: [Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html), [AgentCore quotas](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html), [Gateway tasks and timeout](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-mcp-tasks.html), [Strands MCP tools](https://strandsagents.com/latest/documentation/docs/user-guide/concepts/tools/mcp-tools/), [OpenAI edits API](https://developers.openai.com/api/reference/python/resources/images/methods/edit).
 
-### Build sequence and test gates
+### Local and cloud file layout — deployment boundaries
+
+There is one Git repository, not separate local and cloud repositories. All source files are edited on Windows; selected subsets are packaged into two independent deployment ZIPs. S3 stores data and deployment artifacts, not a live shared Python filesystem.
+
+| Location | Files / dependencies | Execution |
+|---|---|---|
+| Laptop .venv | Root requirements.txt: boto3 (standard library for CLI/UI); no agent/model SDKs | Local launcher, deployment helper, AWS smoke-test client, review server |
+| AgentCore Runtime ZIP | agent/ (including its entry point), tools/gateway_client.py, tools/s3_storage.py, tools/__init__.py, required non-secret config and Runtime dependencies | Strands, Bedrock validation, MCP calls, workflow/state/cost tracking |
+| Lambda ZIP | handler.py at ZIP root, tools/openai_editor.py, tools/s3_storage.py, tools/__init__.py, minimal shared schema modules if imported, Lambda dependencies | OpenAI editing, S3 attempt claim and candidate writes |
+| AgentCore Gateway | AWS-managed endpoint and registered Lambda tool schema | MCP tool discovery and invocation; no custom MCP server files |
+| S3 workspace | Versioned inputs, references, manifests, candidates, reports, approvals and deployment ZIPs | Storage only |
+
+Runtime and Lambda entry points must import only modules actually present in their own ZIP. Keep shared schemas dependency-light; if Lambda or laptop requires Pydantic, either package it in that target or use a standard-library JSON boundary on the laptop. Do not import agent/__init__.py in a way that eagerly loads Strands. Build and inspect explicit package allowlists rather than ZIP the whole repository.
+
+```text
+Windows checkout/
+  run.py
+  requirements.txt            # boto3 only initially
+  .venv/                      # laptop dependencies only; ignored by Git
+  agent/                      # source for Runtime
+    requirements.txt          # strands-agents, bedrock-agentcore, boto3,
+                              # mcp, httpx, pydantic, pillow and tested signing dependency
+  tools/                      # selectively packaged shared adapters
+  lambda/image_editor/        # source and requirements for Lambda
+  config/                     # example settings and approved team metadata
+  ui/                         # local review server and browser assets
+  scripts/                    # local deploy and remote smoke-test commands
+  tests/                      # offline pure-logic tests
+  references/                 # optional local reference staging; ignored
+  scenarios/                  # local inputs, downloaded outputs; ignored
+  build/                      # temporary Linux-targeted package staging; ignored
+  dist/
+    runtime.zip               # generated deployment artifact; ignored
+    image-editor.zip          # generated deployment artifact; ignored
+```
+
+```text
+AgentCore Runtime package root/
+  agent/
+    runtime.py
+    workflow.py
+    strands_agent.py
+    validator.py
+    prompts.py
+    models.py
+    state.py
+    cost_tracker.py
+    __init__.py
+  tools/
+    gateway_client.py
+    s3_storage.py
+    __init__.py
+  config/                     # only required non-secret defaults
+  <Linux-compatible Runtime dependencies>
+
+Lambda package root/
+  handler.py
+  tools/
+    openai_editor.py
+    s3_storage.py
+    __init__.py
+  <shared schema files if required>
+  <Linux-compatible Lambda dependencies>
+```
+
+Runtime entry point is planned as agent/runtime.py (or module entry point supported by the selected deployment API; verify at deployment). Lambda handler is handler.handler if the function is named handler. Lambda requirements initially include openai, boto3 and any actually imported image/schema dependencies. Use compatible Python versions and target architecture for each service; do not assume Windows binaries or the same architecture for both. Use pip download/install with explicit Linux platform, Python version, ABI and binary-only options into separate build directories where compatible wheels exist. This downloads/unpacks dependencies into staging without installing them into .venv. If a dependency lacks suitable wheels, use WSL or another Linux build environment only when needed. Exact packaging commands are a deployment milestone, not a laptop prerequisite.
+
+```text
+S3: afl-template-agent-ACCOUNT-ID/
+  references/afl/<team>/...
+  scenarios/<scenario>/
+    input/...
+    runs/<run-id>/
+      manifest.json
+      state.json
+      items/<team>/<scene>/attempts/<attempt-id>/...
+      review.json
+      report.json
+    approved/...
+  deployment/
+    runtime/<version>.zip
+    lambda/<version>.zip      # optional deployment archive
+```
+
+Laptop configuration contains AWS profile, region, bucket and deployed Runtime identifiers; cloud configuration uses environment variables or non-secret configuration files and execution roles. OpenAI key exists only in Secrets Manager and is read by Lambda. Do not include local settings, credentials, .venv, UI assets or generated images in cloud ZIPs.
+
+### Build sequence and test gates — cloud-first
 
 | Order | Build | Gate |
 |---|---|---|
-| 1 | Models, team config, prompts, shared image editor and smoke test | One satisfactory Richmond image and compatible dimensions |
-| 2 | Claude validator, structured verdicts and validation tests | Known-good and known-bad examples assessed correctly; record false passes |
-| 3 | Workflow, Strands reasoning, local tool adapter, state and cost tracking | Three scenes locally; finite retries and recovery tests pass offline |
-| 4 | S3 adapter, Lambda handler, Gateway MCP client and deployment helper | One real MCP call; duplicate attempt returns prior status without new paid call |
-| 5 | Runtime entry point and CLI | Async start/status/download and interruption/resume verified |
-| 6 | Local review server and UI | Review, stale approval rejection, targeted correction and approved-only export |
-| 7 | Richmond end-to-end pilot | Three human-approved outputs, complete usage report, export compatibility |
-| 8 | All AFL teams | Explicit full-run selection; 54 approved outputs or an honest exception report |
+| 1 | Laptop Python, Git, AWS CLI, Boto3 and credentials | STS verifies intended account; no agent SDK installation |
+| 2 | S3, Secrets Manager, IAM, team metadata and pilot inputs | Private storage and scoped access verified |
+| 3 | Image editor, Lambda handler and deployment helper | Direct AWS Lambda smoke test produces one compatible Richmond image |
+| 4 | Gateway and MCP target configuration | Target and IAM configured; MCP invocation verified from Runtime in step 6 |
+| 5 | Strands source, validator, workflow, state and costs | Offline pure-logic tests pass; Bedrock access verified |
+| 6 | Package and deploy AgentCore Runtime | AWS-hosted MCP smoke test, Claude known-good/bad validation and three-scene workflow pass |
+| 7 | Local CLI and review server/UI | Async progress, download, resume, stale approval rejection, targeted correction and approved-only export |
+| 8 | Richmond end-to-end pilot | Three human-approved outputs, complete usage report, export compatibility |
+| 9 | All AFL teams | Explicit full-run selection; 54 approved outputs or an honest exception report |
 
-Offline tests cover worklist cardinality, missing references, malformed model output, correction cap, NEEDS_REVIEW routing, validation-only retry, duplicate claim, crash before/after candidate persistence, stale owner/resume, cost deduplication, unknown usage, path traversal, stale approvals and preservation of approved assets. Run with `python -m pytest` once implemented. Paid smoke tests are manual and use a one-image scope first. No actual code or deployment is implied by this plan.
+Offline standard-library tests cover worklist cardinality, correction cap, state transitions, cost deduplication, unknown usage and approval rules using fake adapters. Run with `python -m unittest discover -s tests` once implemented. SDK-dependent tests run through deployed AWS components and cover missing references, malformed model output, validation-only retry, duplicate claims, persistence interruption, resume, stale approvals and preservation of approved assets. Paid smoke tests are explicit and use one-image scope first. No complete local agent or local MCP setup is required.
 
 **Deferred unless the pilot proves a need:** concurrent generation, a dedicated database, queue, automatic recovery watchdog, additional MCP tools, extra agents, hosted frontend, CI/CD and automated publishing.
 
