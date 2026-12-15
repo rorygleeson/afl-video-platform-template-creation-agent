@@ -1,0 +1,96 @@
+"""One bounded image-edit attempt. Never automatically retry a paid request."""
+import hashlib
+import json
+import os
+import re
+
+import boto3
+from tools.s3_storage import Storage
+from tools.openai_editor import edit
+
+ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+BASE_PROMPT = (
+    "Edit the FIRST image only. Other images are approved uniform references. "
+    "Change only the player's uniform to match the references. Preserve the "
+    "original pose, framing, camera, lighting, background, head mask, ball "
+    "and goalposts. Do not introduce logos, text or extra objects."
+)
+
+
+def identifier(value):
+    if not isinstance(value, str) or not ID.fullmatch(value):
+        raise ValueError("Invalid identifier")
+    return value
+
+
+def read_asset(store, pointer, prefix):
+    key = pointer["key"]
+    if not key.startswith(prefix) or not pointer.get("version_id"):
+        raise ValueError("Invalid asset pointer")
+    data = store.read(key, pointer["version_id"])
+    if hashlib.sha256(data).hexdigest() != pointer["sha256"]:
+        raise ValueError("Asset checksum mismatch")
+    return data
+
+
+def handler(event, context):
+    scenario = identifier(event["scenario_id"])
+    run = identifier(event["run_id"])
+    team = identifier(event["team_id"])
+    scene = identifier(event["scene_id"])
+    attempt = identifier(event["attempt_id"])
+    store = Storage(boto3.client("s3"), os.environ["WORKSPACE_BUCKET"])
+    root = f"scenarios/{scenario}/runs/{run}"
+    manifest = store.read_json(root + "/manifest.json")
+    if manifest["scenario_id"] != scenario or manifest["run_id"] != run:
+        raise ValueError("Manifest mismatch")
+    work = manifest["items"][team][scene]
+    if attempt not in work["allowed_attempts"]:
+        raise ValueError("Attempt not authorised")
+    instructions = event.get("editing_instructions", "")
+    if not isinstance(instructions, str) or len(instructions) > 4000:
+        raise ValueError("Invalid instructions")
+    base = f"{root}/items/{team}/{scene}/attempts/{attempt}"
+    result_key = base + "/result.json"
+    # Claim first: no second paid request for this identifier.
+    # On a duplicate, do not require GetObject permission for missing result keys:
+    # S3 may return 403 without ListBucket. A missing/ambiguous result is uncertain.
+    if not store.claim(base + "/request.json", {"attempt_id": attempt,
+                       "request_id": context.aws_request_id}):
+        from botocore.exceptions import ClientError
+        try:
+            result = store.optional_json(result_key)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "AccessDenied":
+                raise
+            result = None
+        return result or {"status": "UNCERTAIN", "attempt_id": attempt}
+    submitted = False
+    try:
+        original = read_asset(store, work["original"], f"scenarios/{scenario}/input/")
+        refs = [read_asset(store, p, f"references/afl/{team}/")
+                for p in work["references"]]
+        if not refs:
+            raise ValueError("Missing approved kit references")
+        secret = boto3.client("secretsmanager").get_secret_value(
+            SecretId=os.environ["OPENAI_SECRET_ID"])
+        api_key = json.loads(secret["SecretString"])["OPENAI_API_KEY"]
+        submitted = True
+        image, metadata = edit(api_key, os.environ["IMAGE_MODEL"],
+                               os.environ["IMAGE_SIZE"], os.environ["IMAGE_QUALITY"],
+                               original, refs, BASE_PROMPT + "\n" + instructions)
+        key = base + "/candidate.png"
+        saved = store.create(key, image, "image/png")
+        result = {"status": "SUCCESS", "attempt_id": attempt,
+                  "candidate_key": key, "version_id": saved.get("VersionId"),
+                  "sha256": hashlib.sha256(image).hexdigest(), **metadata}
+    except Exception as exc:
+        # No exception text: upstream error messages might contain sensitive data.
+        result = {"status": "UNCERTAIN" if submitted else "FAILED",
+                  "attempt_id": attempt, "error_type": type(exc).__name__}
+        code = getattr(exc, "status_code", None)
+        if isinstance(code, int):
+            result["provider_http_status"] = code
+        print(json.dumps(result))
+    store.create_json(result_key, result)
+    return result

@@ -139,7 +139,7 @@ This README is the single source of truth for requirements, setup, architecture,
 
 ### 1. Local Windows setup — do this first
 
-Install [Python 3.12](https://www.python.org/downloads/), [Git](https://git-scm.com/download/win) and [AWS CLI v2](https://aws.amazon.com/cli/) if not already installed. VS Code is optional. No Node.js, CI/CD or dedicated AgentCore CLI is required.
+Install [Python 3.13](https://www.python.org/downloads/), [Git](https://git-scm.com/download/win) and [AWS CLI v2](https://aws.amazon.com/cli/) if not already installed. VS Code is optional. No Node.js, CI/CD or dedicated AgentCore CLI is required.
 
 Open PowerShell:
 
@@ -149,24 +149,24 @@ git --version
 aws --version
 git clone https://github.com/rorygleeson/afl-video-platform-template-creation-agent.git
 cd afl-video-platform-template-creation-agent
-py -3.12 -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install boto3
 aws configure list-profiles
 aws sts get-caller-identity
 ```
 
-If already cloned, use the existing folder and run `git pull` instead. Reuse a suitable existing AWS CLI profile or configure a dedicated non-root IAM user profile with `aws configure --profile afl-dev`. The agreed initial approach permits long-lived IAM keys for laptop development; they carry additional risk, so use scoped permissions, keep keys out of source and logs, and revoke unused keys. Do not change existing production credentials. SSO can be adopted later without changing the code. Set `$env:AWS_PROFILE = "afl-dev"` (or the existing profile name) and `$env:AWS_DEFAULT_REGION = "ap-southeast-2"`, then rerun `aws sts get-caller-identity`. Activation of the virtual environment is optional when using the full Python path. Once implemented, install pinned dependencies with `python -m pip install -r requirements.txt` in the active virtual environment. The root requirements file is laptop-only; no Strands, AgentCore SDK, OpenAI SDK, MCP client or Pillow installation is needed in the laptop environment.
+If already cloned, use the existing folder and run `git pull` instead. Reuse a suitable existing AWS CLI profile or configure a dedicated non-root IAM user profile with `aws configure --profile afl-dev`. The agreed initial approach permits long-lived IAM keys for laptop development; they carry additional risk, so use scoped permissions, keep keys out of source and logs, and revoke unused keys. Do not change existing production credentials. SSO can be adopted later without changing the code. Set `$env:AWS_PROFILE = "afl-dev"` (or the existing profile name) and `$env:AWS_DEFAULT_REGION = "us-east-1"`, then rerun `aws sts get-caller-identity`. Activation of the virtual environment is optional when using the full Python path. Once implemented, install pinned dependencies with `python -m pip install -r requirements.txt` in the active virtual environment. The root requirements file is laptop-only; no Strands, AgentCore SDK, OpenAI SDK, MCP client or Pillow installation is needed in the laptop environment.
 
 **Verify:** Python and imports work; STS returns the intended AWS account and identity. Do not share credentials or commit keys, .env files, generated images or private references to this public repository.
 
 ### 2. AWS foundations
 
-Proposed region: Sydney (ap-southeast-2). Verify AgentCore Runtime, Gateway and the selected image-capable Claude model/inference profile are available to the account and region before provisioning. Use the AWS Console or standard AWS CLI/Boto3.
+Selected region: us-east-1 (Northern Virginia). Verify AgentCore Runtime, Gateway and the selected image-capable Claude model/inference profile are available to the account and region before provisioning. Use the AWS Console or standard AWS CLI/Boto3.
 
 | Resource | Proposed name / purpose |
 |---|---|
-| S3 | afl-template-agent-ACCOUNT-ID (dedicated workspace; globally unique name) |
+| S3 | afl-template-agent-ACCOUNT-ID-us-east-1 (dedicated workspace; globally unique name) |
 | Secrets Manager | afl-template-agent/openai (OpenAI API key) |
 | Runtime role | AFLTemplateAgentRuntimeRole |
 | Gateway role | AFLTemplateAgentGatewayRole |
@@ -178,7 +178,7 @@ Proposed region: Sydney (ap-southeast-2). Verify AgentCore Runtime, Gateway and 
 Set region and inspect account:
 
 ```powershell
-$env:AWS_DEFAULT_REGION = "ap-southeast-2"
+$env:AWS_DEFAULT_REGION = "us-east-1"
 $account = aws sts get-caller-identity --query Account --output text
 $bucket = "afl-template-agent-$account"
 aws bedrock list-foundation-models --by-provider Anthropic --region $env:AWS_DEFAULT_REGION
@@ -471,7 +471,7 @@ Lambda package root/
 Runtime entry point is planned as agent/runtime.py (or module entry point supported by the selected deployment API; verify at deployment). Lambda handler is handler.handler if the function is named handler. Lambda requirements initially include openai, boto3 and any actually imported image/schema dependencies. Use compatible Python versions and target architecture for each service; do not assume Windows binaries or the same architecture for both. Use pip download/install with explicit Linux platform, Python version, ABI and binary-only options into separate build directories where compatible wheels exist. This downloads/unpacks dependencies into staging without installing them into .venv. If a dependency lacks suitable wheels, use WSL or another Linux build environment only when needed. Exact packaging commands are a deployment milestone, not a laptop prerequisite.
 
 ```text
-S3: afl-template-agent-ACCOUNT-ID/
+S3: afl-template-agent-ACCOUNT-ID-us-east-1/
   references/afl/<team>/...
   scenarios/<scenario>/
     input/...
@@ -507,4 +507,33 @@ Offline standard-library tests cover worklist cardinality, correction cap, state
 
 **Deferred unless the pilot proves a need:** concurrent generation, a dedicated database, queue, automatic recovery watchdog, additional MCP tools, extra agents, hosted frontend, CI/CD and automated publishing.
 
-**Current status:** reviewed design and setup instructions only. No scripts have been implemented or AWS resources provisioned by this documentation update.
+**Current status:** Windows Python 3.13 and Boto3 1.45.1 verified, AWS CLI authentication verified, dedicated S3 bucket created with versioning, public access block and SSE-S3, OpenAI secret metadata verified, Claude Sonnet 4.6 inference verified using `us.anthropic.claude-sonnet-4-6`, and Lambda role/policy names verified. First Lambda implementation and deployment/smoke-test clients committed; deployment and paid image test pending. Runtime, Gateway, agent and UI remain planned.
+
+## First Lambda implementation — current instructions
+
+Use CMD in the existing activated virtual environment:
+
+```cmd
+cd /d C:\Dev\afl-agent
+git pull
+python -m compileall -q tools scripts lambda
+python -m scripts.deploy lambda --build-only
+```
+
+The build targets Python 3.12 Linux x86_64, irrespective of Windows ARM64 or laptop Python 3.13. It installs dependencies into build/image-editor, not the laptop environment. The generated ZIP is dist/image-editor.zip. If compatible binary wheels are unavailable, stop and inspect the build error rather than installing cloud packages into the laptop environment.
+
+After the build succeeds, deploy:
+
+```cmd
+python -m scripts.deploy lambda
+```
+
+This checks the AWS account, existing dedicated S3 bucket, role and secret, asks for confirmation, builds and uploads a ZIP and creates or updates the named Lambda. The OpenAI key is never retrieved by the laptop script. The initial model setting is gpt-image-1.5, size 1024x1536, medium quality; these are pilot settings, not a verified production resolution or guaranteed model access. No images are generated during deployment.
+
+For the first paid smoke test, provide one original PNG and one or more approved Richmond kit reference PNGs (paths below are examples; create or substitute actual files):
+
+```cmd
+python -m scripts.smoke_test image --original scenarios/pilot/input/scene1.png --reference references/afl/richmond/kit.png
+```
+
+The client uploads versioned inputs, writes a one-attempt manifest and invokes Lambda directly. On success it downloads the candidate and prints actual dimensions and available usage. A 1024x1536 result is for inspection only, not compatible with the production 1080x1920 requirement. No automatic resize or publication. Do not resubmit a new run on an uncertain outcome until its previous S3 attempt records have been inspected. Model validation, MCP registration and cost aggregation follow later. The current tool contract also includes scenario_id to locate the run safely; Gateway must supply it from the trusted workflow context. This is initial implementation, not yet tested in AWS.

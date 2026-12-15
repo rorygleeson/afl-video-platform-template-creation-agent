@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+config/settings.json
+references/
+scenarios/
+build/
+dist/
+*.pem
+*.key
