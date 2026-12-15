@@ -141,9 +141,9 @@ This README is the single source of truth for requirements, setup, architecture,
 
 Install [Python 3.13](https://www.python.org/downloads/), [Git](https://git-scm.com/download/win) and [AWS CLI v2](https://aws.amazon.com/cli/) if not already installed. VS Code is optional. No Node.js, CI/CD or dedicated AgentCore CLI is required.
 
-Open PowerShell:
+Open Command Prompt (CMD):
 
-```powershell
+```cmd
 py -0p
 git --version
 aws --version
@@ -156,7 +156,7 @@ aws configure list-profiles
 aws sts get-caller-identity
 ```
 
-If already cloned, use the existing folder and run `git pull` instead. Reuse a suitable existing AWS CLI profile or configure a dedicated non-root IAM user profile with `aws configure --profile afl-dev`. The agreed initial approach permits long-lived IAM keys for laptop development; they carry additional risk, so use scoped permissions, keep keys out of source and logs, and revoke unused keys. Do not change existing production credentials. SSO can be adopted later without changing the code. Set `$env:AWS_PROFILE = "afl-dev"` (or the existing profile name) and `$env:AWS_DEFAULT_REGION = "us-east-1"`, then rerun `aws sts get-caller-identity`. Activation of the virtual environment is optional when using the full Python path. Once implemented, install pinned dependencies with `python -m pip install -r requirements.txt` in the active virtual environment. The root requirements file is laptop-only; no Strands, AgentCore SDK, OpenAI SDK, MCP client or Pillow installation is needed in the laptop environment.
+If already cloned, use the existing folder and run `git pull` instead. Reuse a suitable existing AWS CLI profile or configure a dedicated non-root IAM user profile with `aws configure --profile afl-dev`. The agreed initial approach permits long-lived IAM keys for laptop development; they carry additional risk, so use scoped permissions, keep keys out of source and logs, and revoke unused keys. Do not change existing production credentials. SSO can be adopted later without changing the code. Set `set AWS_PROFILE=afl-dev` only if using that named profile, and `set AWS_DEFAULT_REGION=us-east-1`, then rerun `aws sts get-caller-identity`. Activation of the virtual environment is optional when using the full Python path. Once implemented, install pinned dependencies with `python -m pip install -r requirements.txt` in the active virtual environment. The root requirements file is laptop-only; no Strands, AgentCore SDK, OpenAI SDK, MCP client or Pillow installation is needed in the laptop environment.
 
 **Verify:** Python and imports work; STS returns the intended AWS account and identity. Do not share credentials or commit keys, .env files, generated images or private references to this public repository.
 
@@ -177,16 +177,15 @@ Selected region: us-east-1 (Northern Virginia). Verify AgentCore Runtime, Gatewa
 
 Set region and inspect account:
 
-```powershell
-$env:AWS_DEFAULT_REGION = "us-east-1"
-$account = aws sts get-caller-identity --query Account --output text
-$bucket = "afl-template-agent-$account"
-aws bedrock list-foundation-models --by-provider Anthropic --region $env:AWS_DEFAULT_REGION
+```cmd
+set AWS_DEFAULT_REGION=us-east-1
+aws sts get-caller-identity --query Account --output text
+aws bedrock list-foundation-models --by-provider Anthropic --region us-east-1
 ```
 
 In S3 Console create the dedicated bucket, keep all public access blocked, enable default encryption and versioning. Confirm ownership before reusing an existing bucket. Use prefixes `references/afl/<team>/`, `scenarios/<scenario>/input/`, `scenarios/<scenario>/runs/<run-id>/`, `scenarios/<scenario>/approved/`, and `deployment/`. Do not automatically expire approved assets or master references.
 
-In [OpenAI API keys](https://platform.openai.com/api-keys), create or reuse an API project with billing and image editing access. In Secrets Manager Console create an Other type of secret named above, with JSON key OPENAI_API_KEY. Do not paste the secret into PowerShell history or GitHub. ChatGPT subscriptions do not include API usage.
+In [OpenAI API keys](https://platform.openai.com/api-keys), create or reuse an API project with billing and image editing access. In Secrets Manager Console create an Other type of secret named above, with JSON key OPENAI_API_KEY. Do not paste the secret into command history or GitHub. ChatGPT subscriptions do not include API usage.
 
 Create service-specific IAM roles with the documented trust policies and least-privilege resource permissions:
 - Laptop identity: scoped input upload, report download, explicit approval writes, Runtime invocation.
@@ -257,9 +256,10 @@ Build a small HTML/CSS/JS interface served by a local Python process bound to lo
 
 ### 9. Implementation checklist and acceptance tests
 
-- [ ] Local Windows environment and account verification.
-- [ ] Dedicated S3 workspace and OpenAI credentials.
-- [ ] One successful Lambda-hosted OpenAI image edit with compatible dimensions.
+- [x] Local Windows environment and account verification.
+- [x] Dedicated S3 workspace and OpenAI credentials.
+- [x] One successful Lambda-hosted OpenAI image edit (1024 x 1536); team transformation smoke test visually accepted by developer.
+- [ ] Verify production-compatible 1080 x 1920 output without geometry distortion.
 - [ ] Claude correctly identifies known-good and known-bad images.
 - [ ] Deployed Strands agent handles three scenes, correction loop and running costs.
 - [ ] Gateway/MCP Lambda tool invocation works with scoped IAM.
@@ -399,7 +399,7 @@ Local review server binds only to 127.0.0.1, validates paths against the manifes
 
 ### Deployment and integration decisions to verify
 
-Use native AgentCore asynchronous task registration/completion and S3 progress; Runtime session lifetime remains finite. AWS documents a synchronous Gateway invocation limit of 15 minutes, but Lambda and SDK/MCP client timeouts also apply; measure actual image-edit latency with a pilot and set compatible deadlines. Do not build a second asynchronous tool system unless the pilot demonstrates a need. Confirm SigV4 service signing, credential refresh, discovered tool names, target schema and the selected Runtime packaging/architecture with real smoke tests. Use one deployment helper, invoked as `python -m scripts.deploy lambda|gateway|runtime` (choose one subcommand); the helper is planned, not implemented.
+Use native AgentCore asynchronous task registration/completion and S3 progress; Runtime session lifetime remains finite. AWS documents a synchronous Gateway invocation limit of 15 minutes, but Lambda and SDK/MCP client timeouts also apply; measure actual image-edit latency with a pilot and set compatible deadlines. Do not build a second asynchronous tool system unless the pilot demonstrates a need. Confirm SigV4 service signing, credential refresh, discovered tool names, target schema and the selected Runtime packaging/architecture with real smoke tests. Use one deployment helper, invoked as `python -m scripts.deploy lambda|gateway|runtime` (choose one subcommand); the lambda subcommand is implemented; gateway and runtime remain planned.
 
 References: [Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html), [AgentCore quotas](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html), [Gateway tasks and timeout](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-mcp-tasks.html), [Strands MCP tools](https://strandsagents.com/latest/documentation/docs/user-guide/concepts/tools/mcp-tools/), [OpenAI edits API](https://developers.openai.com/api/reference/python/resources/images/methods/edit).
 
@@ -495,7 +495,7 @@ Laptop configuration contains AWS profile, region, bucket and deployed Runtime i
 |---|---|---|
 | 1 | Laptop Python, Git, AWS CLI, Boto3 and credentials | STS verifies intended account; no agent SDK installation |
 | 2 | S3, Secrets Manager, IAM, team metadata and pilot inputs | Private storage and scoped access verified |
-| 3 | Image editor, Lambda handler and deployment helper | Direct AWS Lambda smoke test produces one compatible Richmond image |
+| 3 | Image editor, Lambda handler and deployment helper | Direct AWS Lambda smoke test produces one Richmond candidate; production dimensions remain a separate gate |
 | 4 | Gateway and MCP target configuration | Target and IAM configured; MCP invocation verified from Runtime in step 6 |
 | 5 | Strands source, validator, workflow, state and costs | Offline pure-logic tests pass; Bedrock access verified |
 | 6 | Package and deploy AgentCore Runtime | AWS-hosted MCP smoke test, Claude known-good/bad validation and three-scene workflow pass |
@@ -507,7 +507,7 @@ Offline standard-library tests cover worklist cardinality, correction cap, state
 
 **Deferred unless the pilot proves a need:** concurrent generation, a dedicated database, queue, automatic recovery watchdog, additional MCP tools, extra agents, hosted frontend, CI/CD and automated publishing.
 
-**Current status:** Windows Python 3.13 and Boto3 1.45.1 verified, AWS CLI authentication verified, dedicated S3 bucket created with versioning, public access block and SSE-S3, OpenAI secret metadata verified, Claude Sonnet 4.6 inference verified using `us.anthropic.claude-sonnet-4-6`, and Lambda role/policy names verified. First Lambda implementation and deployment/smoke-test clients committed; deployment and paid image test pending. Runtime, Gateway, agent and UI remain planned.
+**Current status:** Windows Python 3.13 and Boto3 1.45.1 verified, AWS CLI authentication verified, dedicated S3 bucket created with versioning, public access block and SSE-S3, OpenAI secret metadata verified, Claude Sonnet 4.6 inference verified using `us.anthropic.claude-sonnet-4-6`, and Lambda role/policy names verified. Lambda deployed Active/Successful; direct paid image editing smoke test passed with GPT Image 2.6 Sunburst, S3 candidate persistence, download and token usage capture verified. Developer subsequently reported the cross-team transformation appeared to work. Production output dimensions and automated visual validation are outstanding. Runtime, Gateway, agent and UI remain planned.
 
 ## First Lambda implementation — current instructions
 
@@ -528,12 +528,28 @@ After the build succeeds, deploy:
 python -m scripts.deploy lambda
 ```
 
-This checks the AWS account, existing dedicated S3 bucket, role and secret, asks for confirmation, builds and uploads a ZIP and creates or updates the named Lambda. The OpenAI key is never retrieved by the laptop script. The initial model setting is gpt-image-1.5, size 1024x1536, medium quality; these are pilot settings, not a verified production resolution or guaranteed model access. No images are generated during deployment.
+This checks the AWS account, existing dedicated S3 bucket, role and secret, asks for confirmation, builds and uploads a ZIP and creates or updates the named Lambda. The OpenAI key is never retrieved by the laptop script. The initial model setting is gpt-image-2.6-sunburst, size 1024x1536, medium quality; these are verified pilot settings, not a verified production resolution. No images are generated during deployment.
 
 For the first paid smoke test, provide one original PNG and one or more approved Richmond kit reference PNGs (paths below are examples; create or substitute actual files):
 
 ```cmd
-python -m scripts.smoke_test image --original scenarios/pilot/input/scene1.png --reference references/afl/richmond/kit.png
+python -m scripts.smoke_test image --original scenarios/pilot/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
 ```
 
-The client uploads versioned inputs, writes a one-attempt manifest and invokes Lambda directly. On success it downloads the candidate and prints actual dimensions and available usage. A 1024x1536 result is for inspection only, not compatible with the production 1080x1920 requirement. No automatic resize or publication. Do not resubmit a new run on an uncertain outcome until its previous S3 attempt records have been inspected. Model validation, MCP registration and cost aggregation follow later. The current tool contract also includes scenario_id to locate the run safely; Gateway must supply it from the trusted workflow context. This is initial implementation, not yet tested in AWS.
+The client uploads versioned inputs, writes a one-attempt manifest and invokes Lambda directly. On success it downloads the candidate and prints actual dimensions and available usage. A 1024x1536 result is for inspection only, not compatible with the production 1080x1920 requirement. No automatic resize or publication. Do not resubmit a new run on an uncertain outcome until its previous S3 attempt records have been inspected. Model validation, MCP registration and cost aggregation follow later. The current tool contract also includes scenario_id to locate the run safely; Gateway must supply it from the trusted workflow context. The direct Lambda smoke test has passed in AWS; Gateway/Runtime integration remains untested.
+
+### Verified Lambda milestone — 16 December 2026 (Melbourne)
+
+| Setting | Verified result |
+|---|---|
+| AWS region | us-east-1 |
+| Local environment | Windows CMD, Python 3.13.14, Boto3 1.45.1 |
+| S3 | Dedicated account-specific bucket, versioning, public access blocked, SSE-S3 |
+| Bedrock reasoning | us.anthropic.claude-sonnet-4-6; Converse test passed |
+| Lambda | afl-template-image-editor; Python 3.12, x86_64, 1024 MB, 300 seconds; deployment Active/Successful |
+| Execution role | AFLTemplateImageToolRole; managed logging policy and scoped inline policy |
+| OpenAI credential | afl-template-agent/openai in Secrets Manager; successful image API authentication |
+| Image editing | gpt-image-2.6-sunburst, medium, 1024x1536; direct smoke test successful |
+| Output | Versioned PNG candidate and attempt JSON in S3; local download and token usage recorded |
+
+The successful recorded request returned 3,047 input tokens and 1,132 output tokens (4,179 total). A later test using a different original team was reported visually successful by the developer; this is not an automated validation result. The earlier model returned HTTP 400 invalid_value for model, so the deployment default now uses the verified model. HTTP 400/429 diagnostics capture structured provider fields without raw messages or credentials. OpenAI API charges are separate from AWS charges. Team references must be free of AFL/club logos, sponsor and manufacturer branding. The direct smoke test deliberately generates only one image; the full agent pilot will process all three scenes. No production assets were targeted by the smoke test. Next: Gateway IAM and MCP tool registration; final 1080x1920 output compatibility remains open.

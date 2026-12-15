@@ -88,7 +88,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("lambda")
     p.add_argument("--region", default="us-east-1")
-    p.add_argument("--model", default="gpt-image-1.5")
+    p.add_argument("--model", default="gpt-image-2.6-sunburst")
     p.add_argument("--size", default="1024x1536")
     p.add_argument("--quality", default="medium", choices=["low", "medium", "high"])
     p.add_argument("--build-only", action="store_true")
