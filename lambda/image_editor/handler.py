@@ -91,6 +91,14 @@ def handler(event, context):
         code = getattr(exc, "status_code", None)
         if isinstance(code, int):
             result["provider_http_status"] = code
+        # Capture structured provider diagnostics, never raw messages or headers.
+        if isinstance(code, int):
+            for attr in ("code", "type", "param", "request_id"):
+                value = getattr(exc, attr, None)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,160}", value):
+                    result["provider_" + attr] = value
+            if code in (400, 401, 403, 404, 422, 429):
+                result["status"] = "REJECTED"
         print(json.dumps(result))
     store.create_json(result_key, result)
     return result
