@@ -8,6 +8,85 @@ For each new video scenario, three default reference images are supplied. The ag
 
 A complete AFL scenario targets **54 team-specific templates (18 teams × 3 images)**. The default images and existing approved team references remain unchanged.
 
+## Using the agent — from the user's perspective
+
+The intended day-to-day experience is deliberately simple. Once the initial AWS and API setup is complete, I can create a new scenario from my Windows laptop without opening the AWS Console or writing code.
+
+### 1. Prepare a new scenario
+
+I create a folder for the scenario, for example `scenarios/spectacular-mark/input/`, and place my three approved default reference images inside it.
+
+```text
+scenarios/
+  spectacular-mark/
+    input/
+      scene1.png
+      scene2.png
+      scene3.png
+```
+
+I do not need to supply team artwork each time; the agent reuses the approved team reference library.
+
+### 2. Start the agent
+
+I open PowerShell in the project folder and run a local Python command, providing the sport, scenario name and input folder. For example:
+
+```powershell
+python run.py --sport afl --scenario spectacular-mark --input scenarios/spectacular-mark/input
+```
+
+This is the proposed CLI interface, not an implemented command yet. The local launcher will upload the three inputs to the dedicated S3 workspace and invoke the deployed AgentCore Runtime using my configured AWS credentials.
+
+### 3. Confirm the generation plan
+
+Before any paid image requests, the launcher presents the selected teams, number of scenes, target image count, maximum attempts and spending limit. I confirm the scope and budget. For a complete AFL scenario, the target is 18 teams × 3 scenes = 54 images. During initial testing I can select just one team.
+
+### 4. Let the agent create and review the images
+
+The agent retrieves each team's approved kit references, asks OpenAI to edit the default scene, and uses Claude to inspect the result. If Claude identifies a problem, the agent requests a correction and reviews the new candidate within the agreed limits. I do not need to write individual prompts or manually supervise each generation.
+
+I can see progress, including completed images, items needing review, attempts and estimated or recorded spend. If a limit is reached or a paid request has an uncertain outcome, the affected work is stopped and reported rather than blindly retried.
+
+### 5. Review the results on my laptop
+
+When the run finishes or pauses, the launcher retrieves the saved candidates and validation report from S3 into the local scenario folder. The intended output is organised by team and scene:
+
+```text
+scenarios/
+  spectacular-mark/
+    input/
+      scene1.png
+      scene2.png
+      scene3.png
+    output/
+      candidates/
+        carlton/
+          scene1.png
+          scene2.png
+          scene3.png
+        richmond/
+          scene1.png
+          scene2.png
+          scene3.png
+        ...
+      validation-report.json
+      review.html
+```
+
+I open the proposed local HTML review report in my browser to compare the original, team reference and candidate side by side, read Claude's findings and identify missing or rejected images. No hosted review application is required. A Claude PASS is not my final approval.
+
+### 6. Approve or request targeted corrections
+
+I record my approval or rejection for each candidate using the local review workflow. If, for example, Richmond scene 2 has the wrong sash, I can request a correction for that image alone, with my own instructions and a new confirmed budget if required. Already approved images remain untouched.
+
+### 7. Prepare the approved templates for the AFL Video Platform
+
+Once I have approved the required images, the agent exports only those assets into an approved output folder, using the naming and layout required by the existing AFL Video Platform. Publication is a separate, explicitly authorised step. Nothing is automatically uploaded to the live application's asset locations.
+
+**The goal:** I supply three images and a scenario name, start the agent, review the results and approve the finished templates. The repetitive generation, inspection, correction and organisation are handled by the agent.
+
+The CLI, progress display, local review report and approval/export interface above are proposed V1 behaviour and have not been implemented yet.
+
 ## High-level workflow
 
 ![Template creation and review workflow](docs/template-creation-workflow.svg)
