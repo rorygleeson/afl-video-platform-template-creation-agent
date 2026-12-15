@@ -37,15 +37,15 @@ python run.py --sport afl --scenario spectacular-mark --input scenarios/spectacu
 
 This is the proposed CLI interface, not an implemented command yet. The local launcher will upload the three inputs to the dedicated S3 workspace and invoke the deployed AgentCore Runtime using my configured AWS credentials.
 
-### 3. Confirm the generation plan
+### 3. Confirm the generation scope
 
-Before any paid image requests, the launcher presents the selected teams, number of scenes, target image count, maximum attempts and spending limit. I confirm the scope and budget. For a complete AFL scenario, the target is 18 teams × 3 scenes = 54 images. During initial testing I can select just one team.
+Before generation, the launcher presents the selected teams, number of scenes, target image count and maximum attempts (default: three total attempts per image). I confirm the scope; no spending limit or budget approval is required. For a complete AFL scenario, the target is 18 teams × 3 scenes = 54 images. During initial testing I can select just one team.
 
 ### 4. Let the agent create and review the images
 
 The agent retrieves each team's approved kit references, asks OpenAI to edit the default scene, and uses Claude to inspect the result. If Claude identifies a problem, the agent requests a correction and reviews the new candidate within the agreed limits. I do not need to write individual prompts or manually supervise each generation.
 
-I can see progress, including completed images, items needing review, attempts and estimated or recorded spend. If a limit is reached or a paid request has an uncertain outcome, the affected work is stopped and reported rather than blindly retried.
+I can see progress, including completed images, items needing review, attempts and running estimated or recorded OpenAI and Claude costs in USD. Costs are calculated using available usage metadata and configured model prices, and are informational only. If the attempt limit is reached or a paid request has an uncertain outcome, the affected work is stopped and reported rather than blindly retried.
 
 ### 5. Review the results on my laptop
 
@@ -77,7 +77,7 @@ I open the proposed local HTML review report in my browser to compare the origin
 
 ### 6. Approve or request targeted corrections
 
-I record my approval or rejection for each candidate using the local review workflow. If, for example, Richmond scene 2 has the wrong sash, I can request a correction for that image alone, with my own instructions and a new confirmed budget if required. Already approved images remain untouched.
+I record my approval or rejection for each candidate using the local review workflow. If, for example, Richmond scene 2 has the wrong sash, I can request a correction for that image alone, with my own instructions. Already approved images remain untouched.
 
 ### 7. Prepare the approved templates for the AFL Video Platform
 
@@ -91,7 +91,7 @@ The CLI, progress display, local review report and approval/export interface abo
 
 ![Template creation and review workflow](docs/template-creation-workflow.svg)
 
-The Strands agent uses Claude for reasoning and visual quality assessment, and invokes OpenAI image editing as a specialist tool. It works through each configured team and each of the three scenes. A single candidate is reviewed before another paid attempt is authorised.
+The Strands agent uses Claude for reasoning and visual quality assessment, and invokes OpenAI image editing as a specialist tool. It works through each configured team and each of the three scenes. A single candidate is reviewed before another generation attempt is made.
 
 | Step | Responsibility | Description |
 |---|---|---|
@@ -99,9 +99,9 @@ The Strands agent uses Claude for reasoning and visual quality assessment, and i
 | 2. Prepare work | Agent | Load the team list, approved kit references and editing rules. Build the team × scene work list. Missing references are flagged for review rather than guessed. |
 | 3. Generate candidate | OpenAI image tool | Edit the default scene using the selected team's reference artwork and instructions. Only the intended uniform details should change. |
 | 4. Review candidate | Claude | Compare the original scene, approved team reference and generated image. Assess kit accuracy, composition preservation and unwanted artefacts. Return a structured verdict, issues and correction instructions. |
-| 5. Correct or accept | Agent | If the candidate passes, save it for human approval. Otherwise use the review findings to request a corrected edit, provided the retry and spending limits permit it. Recheck every corrected candidate. |
-| 6. Handle exceptions | Agent | If the budget or attempt limit is reached, references are insufficient, or a request outcome is uncertain, stop the affected work and record it as needing review. Never blindly repeat an uncertain paid request. A run-wide budget stop prevents further paid generation. |
-| 7. Report results | Agent | Save candidates and review findings, including team, scene, attempt count, verdict and estimated or recorded cost. Identify missing or unresolved images. |
+| 5. Correct or accept | Agent | If the candidate passes, save it for human approval. Otherwise use the review findings to request a corrected edit, provided the attempt limit permits it. Recheck every corrected candidate. |
+| 6. Handle exceptions | Agent | If the attempt limit is reached, references are insufficient, or a request outcome is uncertain, stop the affected work and record it as needing review. Never blindly repeat an uncertain paid request. Cost tracking does not stop generation. |
+| 7. Report results | Agent | Save candidates and review findings, including team, scene, attempt count, verdict and estimated or recorded cost. Identify missing or unresolved images and report running and final estimated OpenAI and Claude costs separately and combined in USD; other AWS infrastructure charges are excluded unless explicitly measured. |
 | 8. Final approval | User | Inspect the candidates and flagged items, approve or reject individual images, and request targeted corrections when needed. Only explicitly approved assets are eligible for subsequent publication to the AFL Video Platform. |
 
 ## Visual review criteria
