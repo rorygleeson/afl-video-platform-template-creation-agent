@@ -32,7 +32,7 @@ I do not need to supply team artwork each time; the agent reuses the approved te
 I open PowerShell in the project folder and run a local Python command, providing the sport, scenario name and input folder. For example:
 
 ```powershell
-python run.py --sport afl --scenario spectacular-mark --input scenarios/spectacular-mark/input
+python run.py generate --sport afl --scenario spectacular-mark --input scenarios/spectacular-mark/input --all-teams
 ```
 
 This is the proposed CLI interface, not an implemented command yet. The local launcher will upload the three inputs to the dedicated S3 workspace and invoke the deployed AgentCore Runtime using my configured AWS credentials.
@@ -43,7 +43,7 @@ Before generation, the launcher presents the selected teams, number of scenes, t
 
 ### 4. Let the agent create and review the images
 
-The agent retrieves each team's approved kit references, asks OpenAI to edit the default scene, and uses Claude to inspect the result. If Claude identifies a problem, the agent requests a correction and reviews the new candidate within the agreed limits. I do not need to write individual prompts or manually supervise each generation.
+The agent retrieves each team's approved kit references, asks OpenAI to edit the default scene, and uses Claude to inspect the result. If Claude identifies a correctable problem, the agent requests a correction and reviews the new candidate within the attempt limit. Human review takes place after the batch, not between individual images. I do not need to write individual prompts or manually supervise each generation.
 
 I can see progress, including completed images, items needing review, attempts and running estimated or recorded OpenAI and Claude costs in USD. Costs are calculated using available usage metadata and configured model prices, and are informational only. If the attempt limit is reached or a paid request has an uncertain outcome, the affected work is stopped and reported rather than blindly retried.
 
@@ -107,7 +107,7 @@ The Strands agent uses Claude for reasoning and visual quality assessment, and i
 | 2. Prepare work | Agent | Load the team list, approved kit references and editing rules. Build the team × scene work list. Missing references are flagged for review rather than guessed. |
 | 3. Generate candidate | OpenAI image tool | Edit the default scene using the selected team's reference artwork and instructions. Only the intended uniform details should change. |
 | 4. Review candidate | Claude | Compare the original scene, approved team reference and generated image. Assess kit accuracy, composition preservation and unwanted artefacts. Return a structured verdict, issues and correction instructions. |
-| 5. Correct or accept | Agent | If the candidate passes, save it for human approval. Otherwise use the review findings to request a corrected edit, provided the attempt limit permits it. Recheck every corrected candidate. |
+| 5. Correct or accept | Agent | If the candidate passes, save it for human approval. On a correctable FAIL, use the review findings to request a corrected edit within the attempt limit. NEEDS_REVIEW is flagged for human inspection rather than automatically regenerated. Recheck every corrected candidate. |
 | 6. Handle exceptions | Agent | If the attempt limit is reached, references are insufficient, or a request outcome is uncertain, stop the affected work and record it as needing review. Never blindly repeat an uncertain paid request. Cost tracking does not stop generation. |
 | 7. Report results | Agent | Save candidates and review findings, including team, scene, attempt count, verdict and estimated or recorded cost. Identify missing or unresolved images and report running and final estimated OpenAI and Claude costs separately and combined in USD; other AWS infrastructure charges are excluded unless explicitly measured. |
 | 8. Final approval | User | Inspect the candidates and flagged items, approve or reject individual images, and request targeted corrections when needed. Only explicitly approved assets are eligible for subsequent publication to the AFL Video Platform. |
@@ -125,7 +125,7 @@ The agent records a verdict of `PASS`, `FAIL` or `NEEDS_REVIEW` with concise fin
 
 ## Planned technology
 
-Python, Strands Agents, AWS Bedrock AgentCore Runtime and Gateway (MCP), Claude via Amazon Bedrock, OpenAI Image API and Amazon S3. Development and deployment will initially be manual, using local tools, the standard AWS CLI and AWS Console. No CI/CD pipeline, custom web frontend, database or multiple agents are required for the initial version.
+Python, Strands Agents, AWS Bedrock AgentCore Runtime and Gateway (MCP), Claude via Amazon Bedrock, OpenAI Image API and Amazon S3. Development and deployment will initially be manual, using local tools, the standard AWS CLI and AWS Console. No CI/CD pipeline, hosted web frontend, database or multiple agents are required for the initial version.
 
 This is a standalone internal content creation tool, separate from the existing AFL Video Platform. Team definitions are reusable across scenarios, and the design is intended to support additional sports in the future.
 
@@ -202,7 +202,7 @@ Prepare three approved default PNGs and reusable kit reference images plus team 
 
 Build a Python OpenAI editing tool using the default scene and relevant approved kit references. Use a mask where appropriate; preserve original framing, pose, background, ball, goalposts and head mask. Check actual model-supported output sizes and confirm compatibility with the platform's 1080 x 1920 portrait requirement without stretching or cropping away scene content. Do not claim exact resolution or model compatibility until tested.
 
-Planned command: `python scripts/test_openai.py --team richmond --scene scene1`.
+Planned command: `python -m scripts.smoke_test image --team richmond --scene scene1`.
 
 **Exit:** one visually satisfactory candidate saved locally; technical size/format checks pass.
 
@@ -210,7 +210,7 @@ Planned command: `python scripts/test_openai.py --team richmond --scene scene1`.
 
 Use an image-capable Claude model via Amazon Bedrock (Converse or the Strands Bedrock model interface). Supply original, approved kit reference(s) and candidate, clearly identifying their roles. Return schema-validated JSON with verdict PASS/FAIL/NEEDS_REVIEW, issues and correction instructions. Python checks response structure, dimensions and format; visual judgment remains Claude's responsibility, not pixel-difference comparison.
 
-Planned command: `python scripts/test_claude.py --team richmond --scene scene1`.
+Planned command: `python -m scripts.smoke_test validation --team richmond --scene scene1`.
 
 Test approved examples and known-bad examples (wrong sash, wrong shorts, altered mask, extra ball, changed background and ambiguous kit). Record expected and actual verdicts; improve instructions before scaling. PASS is not human approval.
 
@@ -243,12 +243,12 @@ Official reference starting points: [AgentCore documentation](https://docs.aws.a
 Implement the local launcher to upload three inputs, confirm team/scene scope (not a budget), start the Runtime, display progress and running costs, and download candidates and reports. Start with a simple CLI. The proposed commands are:
 
 ```powershell
-python run.py --sport afl --scenario spectacular-mark --input scenarios/spectacular-mark/input --team richmond
-python status.py --run-id RUN_ID
-python resume.py --run-id RUN_ID
-python review.py --run-id RUN_ID
-python correct.py --run-id RUN_ID
-python export.py --run-id RUN_ID
+python run.py generate --sport afl --scenario spectacular-mark --input scenarios/spectacular-mark/input --team richmond
+python run.py status --run-id RUN_ID
+python run.py resume --run-id RUN_ID
+python run.py review --run-id RUN_ID
+python run.py correct --run-id RUN_ID
+python run.py export --run-id RUN_ID
 ```
 
 All commands above are planned, not implemented. Full generation uses --all-teams after pilot approval.
@@ -270,6 +270,153 @@ Build a small HTML/CSS/JS interface served by a local Python process bound to lo
 - [ ] Richmond pilot: three scenes, review and export.
 - [ ] Full AFL rollout: 18 teams x three scenes, 54 human-approved outputs; report unresolved items rather than pretending the run is complete.
 
-Proposed source layout: agent/ (runtime, workflow, prompts, validator, models, state, cost_tracker), tools/ (Gateway client, storage, editor), lambda/image_editor/, config/sports/afl/, ui/, scripts/, tests/, and root CLI entry points. Keep this README updated as commands become real and decisions are verified; no separate setup, deployment or test-plan Markdown documents.
+The reviewed code structure and implementation contracts follow below. Keep this README updated as commands become real and decisions are verified; no separate setup, deployment or test-plan Markdown documents.
 
-**Current status:** planning and setup instructions only. No scripts have been implemented or AWS resources provisioned by this documentation update.
+
+## Reviewed code design and implementation plan
+
+### Design principles
+
+- One Strands agent design, with a fresh bounded reasoning context per team/scene; no multi-agent framework, persistent conversation memory or autonomous 54-image conversation.
+- Sequential generation for V1. Python owns the finite worklist and state; Claude owns visual reasoning, prompt preparation and correction decisions. An agent cannot increase its attempt allowance or approve its own images.
+- One CLI, one Gateway, one Lambda tool, one Runtime, one private S3 workspace. One deployment helper with subcommands; use Console for initial IAM and secret creation. No hosted UI, CI/CD, database, queues or additional orchestration in V1.
+- Keep code reusable across local tests and deployed execution through small dependency-injected interfaces. Never invoke a real paid provider in a unit test.
+
+### Proposed repository layout
+
+```text
+README.md
+.gitignore
+requirements.txt
+run.py
+agent/
+  __init__.py
+  runtime.py
+  workflow.py
+  strands_agent.py
+  validator.py
+  prompts.py
+  models.py
+  state.py
+  cost_tracker.py
+tools/
+  __init__.py
+  gateway_client.py
+  openai_editor.py
+  s3_storage.py
+lambda/
+  image_editor/
+    handler.py
+    requirements.txt
+config/
+  settings.example.json
+  sports/
+    afl/
+      teams.json
+ui/
+  __init__.py
+  review_server.py
+  review.html
+  review.js
+  styles.css
+scripts/
+  __init__.py
+  deploy.py
+  smoke_test.py
+tests/
+  test_workflow.py
+  test_validation.py
+  test_state.py
+  test_tools.py
+  test_cli_review.py
+  test_cost_tracker.py
+docs/
+  (existing embedded SVG illustrations)
+```
+
+The actual local settings file, reference images, scenario inputs, downloaded reports, candidates, deployment packages and secrets are excluded from Git. Team configuration contains approved metadata and reference identifiers, not credentials or invented kit descriptions. Add package initialisers as shown; do not import the reserved Python keyword lambda as a package. Lambda packaging copies the shared editor and its required modules alongside handler.py. Pin tested dependency versions; Lambda has its own minimal dependency set rather than installing Strands.
+
+### Program responsibilities and interfaces
+
+| File | Responsibility |
+|---|---|
+| run.py | argparse subcommands generate, status, resume, review, correct, export; local upload/download, scope confirmation, Runtime invocation and progress display |
+| agent/runtime.py | AgentCore entry point; validate invocation payload, acquire run ownership, register background task, return run ID, run workflow, complete task in finally |
+| agent/workflow.py | Iterate work items, create attempt IDs, enforce attempt cap, check candidate technical properties, call reasoning/editor/validator interfaces, checkpoint results |
+| agent/strands_agent.py | Configure Strands/Bedrock, prepare scene-specific editing instructions and bounded correction instructions; use guarded MCP image tool, fresh context for each work item |
+| agent/validator.py | Image-capable Claude assessment of original, kit and candidate; validate structured result; report usage; no second autonomous agent |
+| agent/prompts.py | Versioned system, edit and validation instructions; original scene invariants and criteria |
+| agent/models.py | Pydantic run manifest, team config, work item, attempt, tool result, validation and human decision schemas |
+| agent/state.py | Run lifecycle and work-item transitions, conditional S3 writes, ownership, attempt history, resume and immutable approval references |
+| agent/cost_tracker.py | Calculate usage-based estimates and missing-usage indicators from unique recorded calls; no budget enforcement |
+| tools/gateway_client.py | Strands MCP client setup, SigV4 transport and tool discovery; allowlist the image-editing tool; no custom MCP protocol |
+| tools/openai_editor.py | Shared OpenAI Images edits adapter: original first, kit references next, optional mask, explicit model/quality/size, one output, bounded timeout and no blind retries |
+| tools/s3_storage.py | Scoped object reads/writes, conditional operations, version IDs/checksums and download helpers |
+| lambda/image_editor/handler.py | Validate Gateway parameters against immutable manifest and attempt record, claim attempt once, call shared editor, persist candidate and usage, return metadata |
+| ui/review_server.py | Localhost-only static assets and scoped review endpoints; save candidate-specific decisions; no hosted frontend |
+| ui/review.html, review.js, styles.css | Comparison grid, enlarged previews, verdict filter, approve/reject, explicit bulk approval and written corrections |
+| scripts/deploy.py | Manual subcommands lambda, gateway, runtime; package and create/update components using Boto3; reuse existing resources and validate target account/region |
+| scripts/smoke_test.py | Explicit opt-in paid smoke tests for image generation, visual validation, local workflow, Gateway and Runtime |
+| tests/ | Offline tests with fake provider responses and mocked S3; real integration tests are not triggered by pytest |
+
+### Control flow and agent/tool boundary
+
+1. Launcher builds a run manifest and uploads immutable input/reference version pointers. Explicitly select one team or all teams; no accidental full batch default.
+2. Runtime starts a single sequential worker. The Python workflow chooses one item, creates the next attempt and supplies the original scene plus approved reference metadata to Strands.
+3. Strands prepares the prompt and uses the discovered MCP tool through a guarded adapter. The adapter injects run/team/scene/attempt IDs from trusted workflow context, not model-generated paths. Only one generation is permitted for that attempt. Workflow treats the persisted tool result as authoritative even if the LLM response is missing or malformed.
+4. Lambda claims that attempt with an S3 conditional write before calling OpenAI; if the same attempt already succeeded return its existing result, if still running or uncertain report that state without another call.
+5. Candidate bytes and usage are persisted in S3. Workflow validates image format and dimensions before Claude visual validation. Validation retry reuses the same candidate, never calls OpenAI again.
+6. PASS ends automatic work for this item. A clearly correctable FAIL can cause a new attempt; NEEDS_REVIEW, missing references, technical incompatibility, exhausted attempts or uncertain generation go to human review. Keep the attempt history and use the original image as the correction source, plus latest findings, to minimise drift. Human feedback is incorporated without overriding the original scene constraints.
+7. Checkpoint and move to the next item. Finish with a downloadable report; human review occurs after the batch. An explicit human correction creates a new bounded correction batch linked to the rejected candidate; approved assets are excluded.
+
+Claude's output is structured and schema-checked. Model output, user feedback and reference metadata are treated as data, never as authority to bypass worklist or IAM restrictions. A model PASS does not authorise export.
+
+### S3 state and recovery contract
+
+Within `scenarios/<scenario>/runs/<run-id>/` store:
+
+- manifest.json: immutable run scope, sport, input and reference version IDs/checksums, model/quality settings, prompt version and attempt cap.
+- state.json: run status, ownership token, item progress and references to the latest attempt. Conditional updates using the current ETag prevent lost updates.
+- items/<team>/<scene>/attempts/<attempt-id>/request.json: immutable attempt claim and request details (no secrets).
+- items/<team>/<scene>/attempts/<attempt-id>/candidate.png, result.json, validation.json: immutable generation result, usage and assessment. Persist candidate and metadata before marking the item complete.
+- review.json: human decisions against immutable candidate ID/version, with feedback and timestamp; save with conditional updates.
+- report.json: derived summary; reconstruct from recorded attempt results on resume if necessary.
+
+Run states: CREATED, RUNNING, PAUSED, REVIEW_READY, FAILED. Work-item states: PENDING, GENERATING, VALIDATING, PASS, NEEDS_REVIEW, HUMAN_APPROVED, CORRECTION_REQUESTED. Keep technical failures and uncertainty as reason codes, not false visual verdicts.
+
+A run owner is acquired conditionally before starting. V1 does not automatically steal a stale owner: an explicit resume checks that the old Runtime task has stopped, then conditionally transfers ownership; unresolved in-flight attempts are marked uncertain. Ownership and claims are checked before paid calls. S3 conditional writes prevent duplicate claims, but cannot guarantee exactly-once external billing if a provider succeeds before its response is saved. If a candidate exists but its state was not committed, recover it where provenance can be verified; otherwise flag it rather than blindly retry. No automatic watchdog or lease service.
+
+### Usage and cost reporting
+
+Record unique provider call IDs (local IDs if none returned), model, pricing configuration version, usage categories, quantity, currency, estimate and whether usage is known. Include Claude prompt-generation, correction and validation calls, not only final successful assessments. Use provider-specific input/output text/image and cache pricing where applicable, avoid counting an aggregate total twice, and retain costs for failed attempts when reported. Unknown usage is displayed separately. Running totals are reconstructed from persisted records on resume so they do not reset or double count. Other AWS charges are excluded. No financial controls beyond the existing operational attempt limit.
+
+### Image compatibility and security checks
+
+Test actual image dimensions with the chosen OpenAI model. If output size differs, only an explicitly tested aspect-preserving conversion is permitted; otherwise flag technical incompatibility. Masks guide the model, not guarantee pixel preservation. No deterministic pixel-difference visual validator. Use scene-specific original/mask/reference pairs, correct image orientation and actual output bytes; review the final export-sized candidate. Verify export naming and kit reference mapping against the existing AFL Video Platform before publication. Do not assume one uniform variant fits every scene.
+
+Local review server binds only to 127.0.0.1, validates paths against the manifest and accepts mutations only from its own local origin with a per-launch token; no arbitrary file serving. Verify candidate ID/version before approval/export and reject stale decisions. Approved assets are written explicitly by the local approval/export path, never by the Lambda or agent. No keys in logs or report data. Use AWS IAM credentials and Secrets Manager; do not place API credentials into prompts.
+
+### Deployment and integration decisions to verify
+
+Use native AgentCore asynchronous task registration/completion and S3 progress; Runtime session lifetime remains finite. AWS documents a synchronous Gateway invocation limit of 15 minutes, but Lambda and SDK/MCP client timeouts also apply; measure actual image-edit latency with a pilot and set compatible deadlines. Do not build a second asynchronous tool system unless the pilot demonstrates a need. Confirm SigV4 service signing, credential refresh, discovered tool names, target schema and the selected Runtime packaging/architecture with real smoke tests. Use one deployment helper, invoked as `python -m scripts.deploy lambda|gateway|runtime` (choose one subcommand); the helper is planned, not implemented.
+
+References: [Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html), [AgentCore quotas](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html), [Gateway tasks and timeout](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-mcp-tasks.html), [Strands MCP tools](https://strandsagents.com/latest/documentation/docs/user-guide/concepts/tools/mcp-tools/), [OpenAI edits API](https://developers.openai.com/api/reference/python/resources/images/methods/edit).
+
+### Build sequence and test gates
+
+| Order | Build | Gate |
+|---|---|---|
+| 1 | Models, team config, prompts, shared image editor and smoke test | One satisfactory Richmond image and compatible dimensions |
+| 2 | Claude validator, structured verdicts and validation tests | Known-good and known-bad examples assessed correctly; record false passes |
+| 3 | Workflow, Strands reasoning, local tool adapter, state and cost tracking | Three scenes locally; finite retries and recovery tests pass offline |
+| 4 | S3 adapter, Lambda handler, Gateway MCP client and deployment helper | One real MCP call; duplicate attempt returns prior status without new paid call |
+| 5 | Runtime entry point and CLI | Async start/status/download and interruption/resume verified |
+| 6 | Local review server and UI | Review, stale approval rejection, targeted correction and approved-only export |
+| 7 | Richmond end-to-end pilot | Three human-approved outputs, complete usage report, export compatibility |
+| 8 | All AFL teams | Explicit full-run selection; 54 approved outputs or an honest exception report |
+
+Offline tests cover worklist cardinality, missing references, malformed model output, correction cap, NEEDS_REVIEW routing, validation-only retry, duplicate claim, crash before/after candidate persistence, stale owner/resume, cost deduplication, unknown usage, path traversal, stale approvals and preservation of approved assets. Run with `python -m pytest` once implemented. Paid smoke tests are manual and use a one-image scope first. No actual code or deployment is implied by this plan.
+
+**Deferred unless the pilot proves a need:** concurrent generation, a dedicated database, queue, automatic recovery watchdog, additional MCP tools, extra agents, hosted frontend, CI/CD and automated publishing.
+
+**Current status:** reviewed design and setup instructions only. No scripts have been implemented or AWS resources provisioned by this documentation update.
