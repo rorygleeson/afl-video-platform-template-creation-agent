@@ -8,7 +8,7 @@ For each new video scenario, three default reference images are supplied. The ag
 
 A complete AFL scenario targets **54 team-specific templates (18 teams × 3 images)**. The default images and existing approved team references remain unchanged.
 
-## Using the agent — from the user's perspective
+## User Story
 
 The intended day-to-day experience is deliberately simple. Once the initial AWS and API setup is complete, I can create a new scenario from my Windows laptop without opening the AWS Console or writing code.
 
@@ -47,6 +47,10 @@ The agent retrieves each team's approved kit references, asks OpenAI to edit the
 
 I can see progress, including completed images, items needing review, attempts and running estimated or recorded OpenAI and Claude costs in USD. Costs are calculated using available usage metadata and configured model prices, and are informational only. If the attempt limit is reached or a paid request has an uncertain outcome, the affected work is stopped and reported rather than blindly retried.
 
+![Illustrative generation progress with running costs](docs/user-story-progress.svg)
+
+*Proposed progress display; figures are illustrative.*
+
 ### 5. Review the results on my laptop
 
 When the run finishes or pauses, the launcher retrieves the saved candidates and validation report from S3 into the local scenario folder. The intended output is organised by team and scene:
@@ -74,6 +78,10 @@ scenarios/
 ```
 
 I open the proposed local HTML review report in my browser to compare the original, team reference and candidate side by side, read Claude's findings and identify missing or rejected images. No hosted review application is required. A Claude PASS is not my final approval.
+
+![Illustrative local image review and feedback interface](docs/user-story-review.svg)
+
+*Proposed local review interface; images are schematic placeholders, not generated templates.*
 
 ### 6. Approve or request targeted corrections
 
@@ -127,7 +135,7 @@ This is a standalone internal content creation tool, separate from the existing 
 
 ## Implementation and setup guide
 
-This README is the single source of truth for requirements, setup, architecture, implementation, testing and operation. The linked SVG is the supporting workflow illustration. Commands marked **planned** are interfaces to implement, not existing scripts.
+This README is the single source of truth for requirements, setup, architecture, implementation, testing and operation. The embedded SVG assets are supporting workflow and user-interface illustrations. Commands marked **planned** are interfaces to implement, not existing scripts.
 
 ### 1. Local Windows setup — do this first
 
