@@ -1,4 +1,4 @@
-"""Minimal stateless MCP JSON-RPC transport for the discovery milestone."""
+"""Signed MCP JSON-RPC transport for discovery and bounded tool calls."""
 import json
 import urllib.request
 import urllib.error
@@ -14,7 +14,7 @@ class GatewayClient:
         self.session_id = None
         self.counter = 0
 
-    def request(self, method, params=None, notification=False):
+    def request(self, method, params=None, notification=False, timeout=30):
         self.counter += 1
         body = {"jsonrpc": "2.0", "method": method}
         if params is not None:
@@ -32,7 +32,7 @@ class GatewayClient:
         SigV4Auth(creds, "bedrock-agentcore", self.region).add_auth(request)
         try:
             with urllib.request.urlopen(urllib.request.Request(
-                    self.url, data=data, headers=dict(request.headers), method="POST"), timeout=30) as response:
+                    self.url, data=data, headers=dict(request.headers), method="POST"), timeout=timeout) as response:
                 self.session_id = response.headers.get("Mcp-Session-Id") or self.session_id
                 raw = response.read()
                 content_type = response.headers.get("Content-Type", "")
@@ -68,3 +68,15 @@ class GatewayClient:
                 break
         return {"protocol_version": self.version,
                 "tools": [{"name": t["name"], "inputSchema": t.get("inputSchema")} for t in tools]}
+
+    def generate_team_image(self, arguments):
+        expected = "image-editor___generate_team_image"
+        discovery = self.discover()
+        if not any(tool["name"] == expected for tool in discovery["tools"]):
+            raise RuntimeError("Expected image editing tool not discovered")
+        # The Lambda timeout is 300 seconds. Do not automatically retry a paid call.
+        result = self.request("tools/call", {"name": expected, "arguments": arguments},
+                              timeout=330)
+        if not isinstance(result, dict):
+            raise RuntimeError("Unexpected MCP tool result")
+        return result
