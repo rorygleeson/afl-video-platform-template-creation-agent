@@ -10,6 +10,16 @@ from botocore.config import Config
 
 
 def main():
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "runtime":
+        p = argparse.ArgumentParser()
+        p.add_argument("operation")
+        p.add_argument("--runtime-arn", required=True)
+        p.add_argument("--region", default="us-east-1")
+        p.add_argument("--probe", choices=["health", "claude", "discover"], required=True)
+        from scripts.runtime_smoke import invoke
+        invoke(p.parse_args())
+        return
     p = argparse.ArgumentParser()
     p.add_argument("operation", choices=["image"])
     p.add_argument("--region", default="us-east-1")

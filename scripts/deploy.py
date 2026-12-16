@@ -92,7 +92,14 @@ def main():
     p.add_argument("--size", default="1024x1536")
     p.add_argument("--quality", default="medium", choices=["low", "medium", "high"])
     p.add_argument("--build-only", action="store_true")
+    runtime = sub.add_parser("runtime")
+    runtime.add_argument("--region", default="us-east-1")
+    runtime.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
+    if args.command == "runtime":
+        from scripts.runtime_deploy import deploy as deploy_runtime
+        deploy_runtime(args)
+        return
     if args.build_only:
         build()
     else:
