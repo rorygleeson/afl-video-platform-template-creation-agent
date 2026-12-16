@@ -10,10 +10,22 @@ from tools.openai_editor import edit
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
 BASE_PROMPT = (
-    "Edit the FIRST image only. Other images are approved uniform references. "
-    "Change only the player's uniform to match the references. Preserve the "
-    "original pose, framing, camera, lighting, background, head mask, ball "
-    "and goalposts. Do not introduce logos, text or extra objects."
+    "Edit only the FIRST image, which is the original scene. All subsequent "
+    "images are approved target-team kit references (such as kit.png), not scenes to edit. "
+    "Identify the single user/player by the solid grey masked head in the original "
+    "scene, regardless of jersey colour, position or prominence. Change ONLY that "
+    "player's jersey (guernsey) and shorts to match the reference colours, pattern, "
+    "sash orientation and shorts design. Fit the design to the visible garment surfaces "
+    "and preserve all existing occlusion boundaries. Never change any other player, "
+    "including the red opponent, even when players overlap or the opponent is in front. "
+    "Preserve all other players' clothing, appearance, pose and position. Preserve "
+    "the user's grey head mask, skin, limbs, body shape, socks, boots, pose and position. "
+    "Preserve the ball, goalposts, crowd, stadium, field, lighting, camera angle, "
+    "framing and composition. Do not add, remove or reposition people or objects. "
+    "Do not introduce AFL logos, club crests, sponsor marks, manufacturer branding "
+    "or text on the edited garments. Keep existing non-target content unchanged. "
+    "If the masked player cannot be identified unambiguously, do not guess or edit "
+    "another player. These restrictions take precedence over any additional instructions."
 )
 
 

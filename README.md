@@ -4,7 +4,7 @@ An AI agent designed to automate the creation of team-specific reference image t
 
 ## Purpose
 
-For each new video scenario, three default reference images are supplied. The agent creates a version of each image for every AFL team, adapting the player's guernsey, shorts and other visible uniform details to match approved team colours and kit references. The original pose, composition, background, camera angle, lighting and head mask should remain unchanged.
+For each new video scenario, three default reference images are supplied. The agent creates a version of each image for every AFL team, adapting only the grey-masked user's guernsey and shorts to match approved team colours and kit references; all other players, socks and boots must remain unchanged. The original pose, composition, background, camera angle, lighting and head mask should remain unchanged.
 
 A complete AFL scenario targets **54 team-specific templates (18 teams × 3 images)**. The default images and existing approved team references remain unchanged.
 
@@ -105,7 +105,7 @@ The Strands agent uses Claude for reasoning and visual quality assessment, and i
 |---|---|---|
 | 1. Supply scenario | User | Provide the scenario name, sport and three approved default images. |
 | 2. Prepare work | Agent | Load the team list, approved kit references and editing rules. Build the team × scene work list. Missing references are flagged for review rather than guessed. |
-| 3. Generate candidate | OpenAI image tool | Edit the default scene using the selected team's reference artwork and instructions. Only the intended uniform details should change. |
+| 3. Generate candidate | OpenAI image tool | Edit the default scene using the selected team's reference artwork and instructions. Only the grey-masked player's jersey and shorts may change; all other players and scene elements must remain unchanged. |
 | 4. Review candidate | Claude | Compare the original scene, approved team reference and generated image. Assess kit accuracy, composition preservation and unwanted artefacts. Return a structured verdict, issues and correction instructions. |
 | 5. Correct or accept | Agent | If the candidate passes, save it for human approval. On a correctable FAIL, use the review findings to request a corrected edit within the attempt limit. NEEDS_REVIEW is flagged for human inspection rather than automatically regenerated. Recheck every corrected candidate. |
 | 6. Handle exceptions | Agent | If the attempt limit is reached, references are insufficient, or a request outcome is uncertain, stop the affected work and record it as needing review. Never blindly repeat an uncertain paid request. Cost tracking does not stop generation. |
@@ -116,7 +116,9 @@ The Strands agent uses Claude for reasoning and visual quality assessment, and i
 
 Claude receives the original default image, the relevant approved team reference and the generated candidate. The review checks:
 
-- **Team identity:** guernsey colours, pattern, shorts and visible socks match the approved kit.
+- **Team identity:** the grey-masked player's guernsey colours, pattern and shorts match the approved kit; socks and boots remain as in the original.
+- **Target isolation:** only the grey-masked player's jersey and shorts change, regardless of original team colour or position. All opponents and background players, including overlapping players, remain unchanged.
+- **Branding:** no new logos, club crests, sponsor marks, manufacturer branding or text on edited garments.
 - **Scene integrity:** pose, framing, background, lighting, ball, goalposts and other existing elements are preserved.
 - **Head mask:** the original mask and surrounding features remain intact where applicable.
 - **Image quality:** no unwanted logos, text, extra objects or obvious anatomical and visual artefacts.
@@ -211,7 +213,7 @@ Use an image-capable Claude model via Amazon Bedrock (Converse or the Strands Be
 
 First verify Bedrock model access using a small Boto3 Converse request from the laptop; inference executes in Bedrock and requires no Strands or local model. Build the validator for the Runtime package and test its actual structured verdicts through the deployed Runtime in step 7. Planned command: `python -m scripts.smoke_test validation --team richmond --scene scene1` (invokes deployed Runtime validation using a developer-only test operation; no OpenAI regeneration).
 
-Test approved examples and known-bad examples (wrong sash, wrong shorts, altered mask, extra ball, changed background and ambiguous kit). Record expected and actual verdicts; improve instructions before scaling. PASS is not human approval.
+Test approved examples and known-bad examples (wrong sash, wrong shorts, altered mask, edited opponent, changed socks or boots, extra ball, changed background and ambiguous kit). Record expected and actual verdicts; improve instructions before scaling. PASS is not human approval.
 
 ### 5. Write the Strands agent source for Runtime
 
@@ -557,3 +559,7 @@ The successful recorded request returned 3,047 input tokens and 1,132 output tok
 ## Runtime milestone 1 — connectivity only
 
 Gateway and Lambda MCP target are Ready in the console; Runtime IAM role and inline policy have been created. Actual Gateway tool discovery and invocation remain unverified. Build the Runtime ZIP with `python -m scripts.deploy runtime --build-only`. ARM64 Linux Python 3.12 wheels are staged separately from Lambda and the laptop. To build and upload to the dedicated S3 deployment/runtime prefix, run `python -m scripts.deploy runtime`. Create the Runtime in the AWS Console using S3 source, Python 3.12, ARM64, root entry point main.py, role AFLTemplateAgentRuntimeRole, public network mode (IAM authenticated). Set WORKSPACE_REGION=us-east-1, CLAUDE_MODEL_ID=us.anthropic.claude-sonnet-4-6, and GATEWAY_URL to the actual Gateway resource URL. Select runtime name afl_template_agent. Use `python -m scripts.smoke_test runtime --runtime-arn YOUR_RUNTIME_ARN --probe health`, followed by claude and discover probes. Only the Claude probe invokes a model; no image generation is exposed by this milestone. The MCP transport uses fresh SigV4 credentials and initialize/list; actual negotiated version and tool name must be verified. Full workflow, MCP tool calls, visual validation, async tasks and cost tracking remain later milestones. Dependencies and code have not yet been tested in the AWS Runtime.
+
+### Image editing constraints — masked user only
+
+The Lambda's BASE_PROMPT is the mandatory editing instruction. The first image is the original scene; subsequent images (including kit.png) supply approved team colours and garment design. Identify the user by their solid grey masked head, never by their original jersey colour or position. Change only their jersey and shorts; preserve socks, boots, head mask, body, pose, occlusions, all other players and all scene elements. Do not introduce branding or logos on edited garments. Existing non-target content is preserved. Additional Runtime correction instructions must not override these constraints. Claude validation will check the same rules once implemented. Prompt-based preservation is not a pixel-level guarantee; ambiguous targets and unwanted changes must be rejected during validation/review. The revised prompt requires Lambda redeployment and a fresh smoke test; no IAM, Gateway or MCP schema changes are needed.
