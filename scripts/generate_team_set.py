@@ -4,12 +4,42 @@ import hashlib
 import json
 from pathlib import Path
 import uuid
+import threading
+import time
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
 SCENES = ("scene1", "scene2", "scene3")
+
+
+def monitor_progress(session, bucket, root, stop):
+    """Read-only progress; never initiate or retry image generation."""
+    s3 = session.client("s3", config=Config(connect_timeout=3, read_timeout=5,
+                        retries={"total_max_attempts": 1}))
+    started = time.monotonic()
+    while not stop.is_set():
+        try:
+            states = []
+            for scene in SCENES:
+                base = f"{root}/items/richmond/{scene}/attempts/attempt-1/"
+                keys = {o["Key"] for o in s3.list_objects_v2(
+                    Bucket=bucket, Prefix=base).get("Contents", [])}
+                if base + "result.json" in keys:
+                    with s3.get_object(Bucket=bucket, Key=base + "result.json")["Body"] as body:
+                        status = json.load(body).get("status", "UNKNOWN")
+                elif base + "candidate.png" in keys:
+                    status = "SAVED; awaiting result"
+                elif base + "request.json" in keys:
+                    status = "IN PROGRESS"
+                else:
+                    status = "NOT STARTED"
+                states.append(f"{scene}: {status}")
+            print(f"[{int(time.monotonic()-started)}s] " + " | ".join(states), flush=True)
+        except Exception as exc:
+            print(f"Progress unavailable ({type(exc).__name__}); invocation unchanged.", flush=True)
+        stop.wait(5)
 
 
 def main():
@@ -53,6 +83,9 @@ def main():
     print("Do not retry an uncertain run.")
     client = session.client("bedrock-agentcore", config=Config(
         read_timeout=1100, retries={"total_max_attempts": 1}))
+    stop = threading.Event()
+    monitor = threading.Thread(target=monitor_progress, args=(session, bucket, root, stop), daemon=True)
+    monitor.start()
     try:
         response = client.invoke_agent_runtime(agentRuntimeArn=args.runtime_arn,
             runtimeSessionId=str(uuid.uuid4()), qualifier="DEFAULT",
@@ -63,6 +96,9 @@ def main():
             print("Runtime response:", stream.read().decode())
     except Exception as exc:
         print("Runtime outcome uncertain:", type(exc).__name__)
+    finally:
+        stop.set()
+        monitor.join(timeout=1)
     output = Path("scenarios/pilot/output") / run / "richmond"
     output.mkdir(parents=True, exist_ok=True)
     results = {}
