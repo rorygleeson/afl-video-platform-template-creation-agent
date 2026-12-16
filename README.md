@@ -538,7 +538,7 @@ For the first paid smoke test, provide one original PNG and one or more approved
 python -m scripts.smoke_test image --original scenarios/pilot/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
 ```
 
-The client uploads versioned inputs, writes a one-attempt manifest and invokes Lambda directly. On success it downloads the candidate and prints actual dimensions and available usage. A 1024x1536 result is for inspection only, not compatible with the production 1080x1920 requirement. No automatic resize or publication. Do not resubmit a new run on an uncertain outcome until its previous S3 attempt records have been inspected. Model validation, MCP registration and cost aggregation follow later. The current tool contract also includes scenario_id to locate the run safely; Gateway must supply it from the trusted workflow context. The direct Lambda smoke test has passed in AWS; Runtime-to-Gateway discovery has passed; paid MCP tool invocation remains untested.
+The client uploads versioned inputs, writes a one-attempt manifest and invokes Lambda directly. On success it downloads the candidate and prints actual dimensions and available usage. A 1024x1536 result is for inspection only, not compatible with the production 1080x1920 requirement. No automatic resize or publication. Do not resubmit a new run on an uncertain outcome until its previous S3 attempt records have been inspected. Model validation, MCP registration and cost aggregation follow later. The current tool contract also includes scenario_id to locate the run safely; Gateway must supply it from the trusted workflow context. The direct Lambda smoke test has passed in AWS; Runtime-to-Gateway discovery has passed; paid MCP tool invocation subsequently passed.
 
 ### Verified Lambda milestone — 16 December 2026 (Melbourne)
 
@@ -558,7 +558,7 @@ The successful recorded request returned 3,047 input tokens and 1,132 output tok
 
 ## Runtime milestone 1 — connectivity only
 
-Gateway and Lambda MCP target are Ready in the console; Runtime IAM role and inline policy have been created. Runtime-to-Gateway tool discovery passed; actual tool invocation remains unverified. Build the Runtime ZIP with `python -m scripts.deploy runtime --build-only`. ARM64 Linux Python 3.12 wheels are staged separately from Lambda and the laptop. To build and upload to the dedicated S3 deployment/runtime prefix, run `python -m scripts.deploy runtime`. Create the Runtime in the AWS Console using S3 source, Python 3.12, ARM64, root entry point main.py, role AFLTemplateAgentRuntimeRole, public network mode (IAM authenticated). Set WORKSPACE_REGION=us-east-1, CLAUDE_MODEL_ID=us.anthropic.claude-sonnet-4-6, and GATEWAY_URL to the actual Gateway resource URL. Select runtime name afl_template_agent. Use `python -m scripts.smoke_test runtime --runtime-arn YOUR_RUNTIME_ARN --probe health`, followed by claude and discover probes. Only the Claude probe invokes a model; no image generation is exposed by this milestone. The MCP transport uses fresh SigV4 credentials and initialize/list; actual negotiated version and tool name must be verified. Full workflow, MCP tool calls, visual validation, async tasks and cost tracking remain later milestones. Health, Claude and discovery probes have passed in the deployed AWS Runtime.
+Gateway and Lambda MCP target are Ready in the console; Runtime IAM role and inline policy have been created. Runtime-to-Gateway tool discovery passed; actual tool invocation subsequently passed. Build the Runtime ZIP with `python -m scripts.deploy runtime --build-only`. ARM64 Linux Python 3.12 wheels are staged separately from Lambda and the laptop. To build and upload to the dedicated S3 deployment/runtime prefix, run `python -m scripts.deploy runtime`. Create the Runtime in the AWS Console using S3 source, Python 3.12, ARM64, root entry point main.py, role AFLTemplateAgentRuntimeRole, public network mode (IAM authenticated). Set WORKSPACE_REGION=us-east-1, CLAUDE_MODEL_ID=us.anthropic.claude-sonnet-4-6, and GATEWAY_URL to the actual Gateway resource URL. Select runtime name afl_template_agent. Use `python -m scripts.smoke_test runtime --runtime-arn YOUR_RUNTIME_ARN --probe health`, followed by claude and discover probes. Only the Claude probe invokes a model; no image generation is exposed by this milestone. The MCP transport uses fresh SigV4 credentials and initialize/list; actual negotiated version and tool name must be verified. Full workflow, MCP tool calls, visual validation, async tasks and cost tracking remain later milestones. Health, Claude and discovery probes have passed in the deployed AWS Runtime.
 
 ### Image editing constraints — masked user only
 
@@ -586,4 +586,19 @@ In the console update the existing afl_template_agent Runtime with the newly upl
 python -m scripts.smoke_test image --runtime-arn YOUR_RUNTIME_ARN --original scenarios/pilot/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
 ```
 
-This route is implemented but not yet exercised. The direct Lambda route remains available without --runtime-arn. No production-compatible dimensions, full three-scene workflow, visual validator or automatic corrections have been proven.
+This route passed the paid end-to-end test on Runtime version 2 (run dd1222dcbdb44fef88c5e8866b1a0f53; 4,371 total tokens). The direct Lambda route remains available without --runtime-arn. No production-compatible dimensions, full three-scene workflow, visual validator or automatic corrections have been proven.
+
+
+## Runtime milestone 3 — three-scene Richmond pilot
+
+The new generate_team_set operation invokes the existing Gateway MCP image editor sequentially for scene1, scene2 and scene3, using a single versioned kit reference and one allowed attempt per scene. Stops on unsuccessful or uncertain results; no automatic paid retries. The local launcher uses Boto3 Runtime API, not MCP; Runtime uses MCP. The launcher reads authoritative S3 attempt results, downloads versioned candidates, checks checksums, and reports known token totals separately from missing usage. No Claude validation, autonomous Strands orchestration, dollar estimates or production export yet. The synchronous pilot has a 1,100-second client read timeout; actual AWS service limits and batch execution remain to be verified.
+
+After updating the existing Runtime ZIP and confirming DEFAULT points to the new version, run:
+
+```cmd
+python -m scripts.generate_team_set --runtime-arn YOUR_RUNTIME_ARN
+```
+
+Default inputs: scenarios/pilot/input/scene1-start-masked.png through scene3-start-masked.png, references/afl/richmond/kit.png. Explicit confirmation authorises up to three paid image edits. Results download to scenarios/pilot/output/<run-id>/richmond/ with report.json. These are inspection candidates, not production assets. Never repeat an uncertain run blindly.
+
+Future approved-only export will mirror the verified production repository structure: export/scenarios/afl-grand-final-winning-kick/v1/teams/<team>/scene1-start-masked.png (and scene2/scene3). Human approval and verified 1080x1920 compatibility are required before export; manual CMD robocopy preview (/L) and copy into the production checkout are separate from agent generation. No automatic commit or publication. Production repository is unchanged.
