@@ -67,7 +67,9 @@ def main():
     if args.runtime_arn:
         from scripts.runtime_smoke import invoke_image
         from botocore.exceptions import ClientError
-        print("Invoking Runtime via MCP. Do not retry an uncertain run.")
+        print("Invoking AgentCore Runtime via AWS API.")
+        print("Runtime will invoke the image editing tool via Gateway using MCP.")
+        print("Do not retry an uncertain run.")
         try:
             envelope = invoke_image(session, args.runtime_arn, run)
             print("Runtime response:", json.dumps(envelope, indent=2))
