@@ -24,20 +24,33 @@ REVIEW_SYSTEM = (
     "as issues. A clear match on visible required details with no material defect is PASS. "
     "For FAIL, select authorised correction_codes from the schema matching the defect and "
     "describe actionable findings in correction_instructions for audit. Do not request "
-    "changes outside the authorised scope. For PASS return empty issues, codes and instructions; "
-    "NEEDS_REVIEW requires specific uncertainty but no correction codes or instructions. "
+    "changes outside the authorised scope. Choose exactly one review variant: PASS has only a verdict; "
+    "FAIL has material issues, correction codes and instructions; NEEDS_REVIEW has only a verdict "
+    "and specific uncertainty issues. Never include a narrative or correction fields on PASS. "
     "Do not claim human approval or production resolution compatibility. Return only the schema."
 )
 
 
+REVIEW_RETRY = ("Your previous response was invalid ({reason}). Reassess independently and use exactly one "
+                "review variant. PASS must contain only verdict.")
+
+
 def output_config(codes):
-    schema = {"type": "object", "properties": {
-        "verdict": {"type": "string", "enum": sorted(VERDICTS)},
-        "issues": {"type": "array", "items": {"type": "string"}},
-        "correction_instructions": {"type": "string"},
-        "correction_codes": {"type": "array", "items": {"type": "string", "enum": codes}},
-    }, "required": ["verdict", "issues", "correction_instructions", "correction_codes"],
-        "additionalProperties": False}
+    # Separate response shapes make contradictory PASS impossible in the grammar.
+    # Keep the root an object; Bedrock supports nested anyOf, const and minItems=1.
+    def variant(verdict, **fields):
+        properties = {"verdict": {"type": "string", "const": verdict}, **fields}
+        return {"type": "object", "properties": properties, "required": list(properties),
+                "additionalProperties": False}
+
+    issues = {"type": "array", "items": {"type": "string"}, "minItems": 1}
+    schema = {"type": "object", "properties": {"review": {"anyOf": [
+        variant("PASS"),
+        variant("FAIL", issues=issues, correction_instructions={"type": "string"},
+                correction_codes={"type": "array", "minItems": 1,
+                                  "items": {"type": "string", "enum": codes}}),
+        variant("NEEDS_REVIEW", issues=issues),
+    ]}}, "required": ["review"], "additionalProperties": False}
     return {"textFormat": {"type": "json_schema", "structure": {"jsonSchema": {
         "name": "template_visual_review", "schema": json.dumps(schema, sort_keys=True)}}}}
 
@@ -81,13 +94,27 @@ def parse_verdict(response, allowed_codes=None):
     text = response_text(response)
     if text.startswith("```json") and text.endswith("```"):
         text = text[7:-3].strip()
-    value = json.loads(text)
-    if not isinstance(value, dict) or set(value) != {"verdict", "issues", "correction_instructions", "correction_codes"}:
+    envelope = json.loads(text)
+    if not isinstance(envelope, dict) or set(envelope) != {"review"} or not isinstance(envelope["review"], dict):
         raise ReviewResponseError("UNEXPECTED_VERDICT_STRUCTURE")
-    verdict, issues, correction = value["verdict"], value["issues"], value["correction_instructions"]
-    codes = value["correction_codes"]
+    value = envelope["review"]
+    verdict = value.get("verdict")
     if not isinstance(verdict, str) or verdict not in VERDICTS:
         raise ReviewResponseError("INVALID_VERDICT")
+    expected = {"verdict"}
+    if verdict != "PASS":
+        expected.add("issues")
+    if verdict == "FAIL":
+        expected.update(("correction_instructions", "correction_codes"))
+    if set(value) != expected:
+        if verdict == "PASS":
+            raise ReviewResponseError("CONTRADICTORY_PASS")
+        if verdict == "NEEDS_REVIEW" and ({"correction_codes", "correction_instructions"} & set(value)):
+            raise ReviewResponseError("UNCERTAIN_REVIEW_HAS_CORRECTIONS")
+        raise ReviewResponseError("UNEXPECTED_VERDICT_STRUCTURE")
+    # Normalize the wire format to the existing Runtime/Lambda/S3 contract.
+    value = {"issues": [], "correction_instructions": "", "correction_codes": [], **value}
+    issues, correction, codes = value["issues"], value["correction_instructions"], value["correction_codes"]
     if (not isinstance(issues, list) or len(issues) > 20
             or any(not isinstance(x, str) or not x.strip() or len(x) > 1000 for x in issues)):
         raise ReviewResponseError("INVALID_ISSUES")
@@ -138,7 +165,8 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
     # Include the exact validation instructions and reviewer policy in the fingerprint.
     codes = correction_codes_for(sport, work["prompt_layers"])
     schema = output_config(codes)
-    fingerprint = digest({"reviewer_system": REVIEW_SYSTEM, "criteria": criteria, "model": model, "schema": schema})
+    fingerprint = digest({"reviewer_system": REVIEW_SYSTEM, "criteria": criteria, "model": model, "schema": schema,
+                          "retry": REVIEW_RETRY})
     record_base = base
     if recheck_id is not None:
         if legacy or not isinstance(recheck_id, str) or not re.fullmatch("[0-9a-f]{32}", recheck_id):
@@ -180,8 +208,11 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
             call_key = record_base + f"/validation-call-{index}"
             if not store.claim(call_key + "-request.json", {"call": index, **claim}):
                 raise RuntimeError("Validation call already claimed")
+            request_content = content
+            if index > 1:
+                request_content = content + [{"text": REVIEW_RETRY.format(reason=review_calls[-1]["error_reason"])}]
             response = bedrock.converse(modelId=model, system=[{"text": REVIEW_SYSTEM}],
-                        messages=[{"role": "user", "content": content}],
+                        messages=[{"role": "user", "content": request_content}],
                         inferenceConfig={"maxTokens": 1000, "temperature": 0},
                         outputConfig=schema)
             known = {k: v for k, v in response.get("usage", {}).items() if type(v) is int}
