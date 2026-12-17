@@ -1,4 +1,4 @@
-"""Generate a configured scenario for one team; never retry uncertain edits."""
+"""Generate a configured scenario for one or all teams; never retry uncertain edits."""
 import argparse
 import hashlib
 import json
@@ -49,16 +49,24 @@ def main():
     p.add_argument("--region", default="us-east-1")
     p.add_argument("--sport", required=True)
     p.add_argument("--scenario", required=True)
-    p.add_argument("--team", required=True)
+    teams = p.add_mutually_exclusive_group(required=True)
+    teams.add_argument("--team")
+    teams.add_argument("--all-teams", action="store_true")
+    p.add_argument("--expected-teams", type=int, help="Reject if discovered master team count differs")
+    p.add_argument("--batch-id", help="Reattach to an existing all-team batch; read-only")
     p.add_argument("--scene", action="append", help="Select scene(s); repeat for a batch")
     p.add_argument("--plan", "--check-assets", dest="check_assets", action="store_true",
                    help="Ask Runtime to check S3 configuration and master assets; no writes or model calls")
     args = p.parse_args()
     try:
-        team = identifier(args.team)
+        team = identifier(args.team) if args.team else None
         scenario = storage_id(args.sport, args.scenario)
     except ValueError as exc:
         p.error(str(exc))
+    if not args.all_teams and (args.batch_id or args.expected_teams is not None):
+        p.error("--batch-id and --expected-teams require --all-teams")
+    if args.batch_id and (args.check_assets or args.scene or args.expected_teams is not None):
+        p.error("--batch-id only reattaches to an existing batch")
     scenario_dir = Path("scenarios") / args.sport / args.scenario
     session = boto3.Session(region_name=args.region)
     account = session.client("sts").get_caller_identity()["Account"]
@@ -75,6 +83,13 @@ def main():
             payload=json.dumps(payload).encode())
         with response["response"] as stream:
             return json.load(stream)
+    if args.all_teams:
+        from scripts.batch_client import run_batch
+        try:
+            run_batch(args, invoke, session, bucket, scenario, scenario_dir)
+        except Exception as exc:
+            p.error(f"Batch client stopped: {exc}. Never repeat an uncertain batch.")
+        return
     check_only = args.check_assets
     selection = {"operation": "check_configured_set" if check_only else "prepare_configured_set",
                  "sport": args.sport, "scenario": args.scenario, "team_id": team}

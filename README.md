@@ -89,7 +89,7 @@ reads and snapshots the exact config versions itself. No rebuild for routine con
 edits once the updated Runtime is deployed. Root-level scenario and reference images
 remain Git-ignored.
 
-Fifteen offline unit tests include two sports through mocked Runtime/Lambda calls,
+Eighteen offline unit tests include two sports through mocked Runtime/Lambda calls,
 cross-sport reference rejection, adding new scenarios/sports without changing code,
 and prompt checksum verification. Real AWS permissions, MCP calls and image quality
 for this version still need live verification.
@@ -213,9 +213,51 @@ scenarios/<sport>/<scenario>/output/<run-id>/<team> with report.json. It confirm
 paid edit count, displays read-only S3 progress and stops on the first failed or
 uncertain attempt. One team and at most four scenes per invocation are intentionally
 supported in this bounded synchronous iteration; larger scenarios may be divided into
-explicit scene batches. All-team batch scheduling, checkpointed resume, Claude
-validation, automatic correction, production dimensions and approved export remain
-future work. Do not blindly repeat uncertain runs.
+explicit scene batches. All-team background scheduling is implemented in source (see below). Claude
+validation, automatic correction, automatic resume, production dimensions and approved
+export remain future work. Do not blindly repeat uncertain runs.
+
+### All-team generation — cloud background batch
+
+The local client submits one all-team selection to Runtime. Runtime lists only canonical
+`references/<sport>/<team>/kit.png` objects (not legacy nested smoke/pilot copies),
+loads S3 configuration, pins shared original image/config versions once, creates
+one immutable child manifest per team and an aggregate batch manifest. A count
+guard rejects a missing or unexpected team count. The plan is read-only.
+The user confirms the entire batch once, and the client invokes one background
+start operation. Runtime conditionally claims the batch and uses AgentCore SDK
+async task tracking while a single sequential worker invokes the Gateway MCP tool
+for each scene. S3 receives per-team start and result checkpoints plus the terminal
+batch result. No paid automatic retry, no concurrency and no automatic resume.
+The first unsuccessful or uncertain child stops the remaining work. The laptop
+polls only S3 and downloads candidate files and report into one batch folder:
+
+```text
+scenarios/afl/spectacular-mark/output/<batch-id>/<team>/<scene-filename>.png
+scenarios/afl/spectacular-mark/output/<batch-id>/report.json
+```
+
+After the updated Runtime/Lambda deployment, read-only plan for all 18 AFL teams:
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --all-teams --expected-teams 18 --runtime-arn YOUR_RUNTIME_ARN --plan
+```
+
+Only when ready for paid generation, omit --plan. A batch has a limit of 60 initial
+edits and at most four scenes per team; larger scenarios require explicit smaller
+scene batches. To reattach to an already-started batch without reissuing generation:
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --all-teams --batch-id YOUR_BATCH_ID --runtime-arn YOUR_RUNTIME_ARN
+```
+
+Interrupting local polling does not stop cloud processing. If Runtime is stopped or
+a start result is uncertain, inspect its S3 records before proceeding; a batch with
+a start record cannot be automatically restarted. Verify the Runtime session maximum
+lifetime and scoped S3 ListBucket/GetObject/PutObject permissions at deployment.
+The SDK background task lifecycle is described in [AWS Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html).
+Real AWS integration and Claude validation are still pending; do not authorise 54
+paid edits until the one-team and background batch paths have passed cloud tests.
 
 ## Purpose
 

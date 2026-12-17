@@ -67,6 +67,10 @@ class ConfiguredFlowTests(unittest.TestCase):
         class App:
             def entrypoint(inner, callback):
                 return callback
+            def add_async_task(inner, name):
+                return "task"
+            def complete_async_task(inner, task_id):
+                pass
 
         def client(name, **kwargs):
             if name == "sts":
@@ -76,7 +80,12 @@ class ConfiguredFlowTests(unittest.TestCase):
             if name == "s3":
                 def get_object(**kwargs):
                     return {"VersionId": "test-version", "Body": io.BytesIO(self.objects[kwargs["Key"]])}
-                return types.SimpleNamespace(get_object=get_object)
+                def get_paginator(name):
+                    def paginate(**kwargs):
+                        return [{"Contents": [{"Key": key} for key in self.objects
+                                             if key.startswith(kwargs["Prefix"])]}]
+                    return types.SimpleNamespace(paginate=paginate)
+                return types.SimpleNamespace(get_object=get_object, get_paginator=get_paginator)
             return object()
 
         modules = {
@@ -171,6 +180,84 @@ class ConfiguredFlowTests(unittest.TestCase):
                                       "team_id": self.team, "run_id": run})
         self.assertEqual(result["status"], "SUCCESS")
         self.assertEqual(len(self.edits), 3)
+
+    def seed_batch(self):
+        root = ROOT / "config"
+        for relative in ("prompts/global.json", "prompts/afl.json", "scenarios/afl/spectacular-mark.json"):
+            self.objects["scenarios/_config/input/" + relative] = (root / relative).read_bytes()
+        for team in ("richmond", "carlton"):
+            self.objects[f"references/afl/{team}/kit.png"] = PNG_SIGNATURE + team.encode()
+        self.objects["references/afl/old/pilot/kit.png"] = PNG_SIGNATURE
+        for s in ("scene1", "scene2", "scene3"):
+            self.objects[f"scenarios/afl--spectacular-mark/input/master/{s}-start-masked.png"] = PNG_SIGNATURE + s.encode()
+        return {"sport": "afl", "scenario": "spectacular-mark", "all_teams": True,
+                "expected_teams": 2}
+
+    def test_batch_discovery_prepare_and_single_start(self):
+        selection = self.seed_batch()
+        before = set(self.objects)
+        check = self.runtime.invoke(dict(selection, operation="check_batch"))
+        self.assertEqual(check["teams"], ["carlton", "richmond"])
+        self.assertEqual(check["max_paid_edits"], 6)
+        self.assertEqual(set(self.objects), before)
+        planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
+        self.assertEqual(planned["status"], "READY")
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.gateway_calls, [])
+        batch_id = planned["batch_id"]
+        start = {"operation": "start_batch", "batch_id": batch_id,
+                 "scenario_id": planned["scenario_id"]}
+        class InlineThread:
+            def __init__(inner, target, **kw):
+                inner.target = target
+            def start(inner):
+                inner.target()
+        with patch.object(self.runtime.threading, "Thread", InlineThread):
+            response = self.runtime.invoke(start)
+            self.assertEqual(response["status"], "STARTED")
+            self.assertEqual(len(self.edits), 6)
+            repeated = self.runtime.invoke(start)
+            self.assertEqual(repeated["status"], "ALREADY_STARTED")
+            self.assertEqual(len(self.edits), 6)
+        result = self.objects[f"scenarios/{planned['scenario_id']}/runs/{batch_id}/batch-result.json"]
+        self.assertEqual(result["status"], "SUCCESS")
+
+    def test_afl_full_batch_plans_54_edits_without_generation(self):
+        selection = self.seed_batch()
+        for team in ("adelaide", "brisbane", "collingwood", "essendon", "fremantle",
+                     "geelong", "gold-coast", "gws", "hawthorn", "melbourne",
+                     "north-melbourne", "port-adelaide", "st-kilda", "sydney",
+                     "west-coast", "western-bulldogs"):
+            self.objects[f"references/afl/{team}/kit.png"] = PNG_SIGNATURE + team.encode()
+        before = set(self.objects)
+        planned = self.runtime.invoke(dict(selection, expected_teams=18, operation="check_batch"))
+        self.assertEqual(planned["status"], "CHECKED")
+        self.assertEqual(len(planned["teams"]), 18)
+        self.assertEqual(planned["max_paid_edits"], 54)
+        self.assertEqual(set(self.objects), before)
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.gateway_calls, [])
+
+    def test_batch_missing_team_rejected_and_failure_stops(self):
+        selection = self.seed_batch()
+        rejected = self.runtime.invoke(dict(selection, expected_teams=18, operation="prepare_batch"))
+        self.assertEqual(rejected["status"], "REJECTED")
+        self.assertEqual(self.edits, [])
+        planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
+        # Simulate a removed pinned master after preparation.
+        del self.objects["references/afl/carlton/kit.png"]
+        class InlineThread:
+            def __init__(inner, target, **kw):
+                inner.target = target
+            def start(inner):
+                inner.target()
+        with patch.object(self.runtime.threading, "Thread", InlineThread):
+            self.runtime.invoke({"operation": "start_batch", "batch_id": planned["batch_id"],
+                                 "scenario_id": planned["scenario_id"]})
+        root = f"scenarios/{planned['scenario_id']}/runs/{planned['batch_id']}"
+        self.assertEqual(self.objects[root + "/batch-result.json"]["status"], "INCOMPLETE")
+        self.assertNotIn(root + "/progress/richmond-started.json", self.objects)
+        self.assertEqual(self.edits, [])
 
     def test_runtime_missing_config_rejects_before_paid_calls(self):
         result = self.runtime.invoke({"operation": "prepare_configured_set", "sport": "afl",

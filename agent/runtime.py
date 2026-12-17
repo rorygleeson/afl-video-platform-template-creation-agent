@@ -2,15 +2,59 @@
 import os
 import re
 import json
+import threading
 import boto3
 from tools.s3_storage import Storage
 from tools.scenario_config import configured_manifest
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
 from agent.preparation import prepare
+from agent.batch import prepare_batch, validate_batch, execute_batch
 from tools.gateway_client import GatewayClient
 
 app = BedrockAgentCoreApp()
+
+def generate_configured_set(payload):
+    operation = "generate_configured_set"
+    run = payload.get("run_id")
+    scenario = payload.get("scenario_id")
+    team = payload.get("team_id")
+    if (not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)
+            or not isinstance(scenario, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", scenario)):
+        return {"status": "REJECTED", "reason": "Invalid run or scenario ID"}
+    region = os.environ["WORKSPACE_REGION"]
+    try:
+        account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+        bucket = f"afl-template-agent-{account}-{region}"
+        store = Storage(boto3.client("s3", region_name=region), bucket)
+        manifest = store.read_json(f"scenarios/{scenario}/runs/{run}/manifest.json")
+        _, scenes = configured_manifest(manifest, scenario, run, team)
+    except Exception as exc:
+        return {"status": "REJECTED", "reason": type(exc).__name__}
+    client = GatewayClient(os.environ["GATEWAY_URL"], region)
+    try:
+        check = client.generate_team_image({"scenario_id": scenario, "run_id": run,
+            "team_id": team, "scene_id": scenes[0], "attempt_id": "config-probe"})
+        if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2}:
+            raise ValueError("Incompatible Lambda")
+    except Exception as exc:
+        return {"status": "REJECTED", "reason": "Configured Lambda preflight failed: " + type(exc).__name__}
+    results = {}
+    for scene in scenes:
+        try:
+            response = client.generate_team_image({"scenario_id": scenario,
+                "run_id": run, "team_id": team, "scene_id": scene, "attempt_id": "attempt-1"})
+            result = json.loads(response["content"][0]["text"])
+            if response.get("isError") or not isinstance(result, dict):
+                raise ValueError("Invalid MCP result")
+            results[scene] = result
+        except Exception as exc:
+            results[scene] = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
+        if results[scene].get("status") != "SUCCESS":
+            break
+    return {"status": "SUCCESS" if len(results) == len(scenes) and all(
+                r.get("status") == "SUCCESS" for r in results.values()) else "INCOMPLETE",
+            "operation": operation, "run_id": run, "results": results}
 
 @app.entrypoint
 def invoke(payload):
@@ -22,6 +66,34 @@ def invoke(payload):
     if operation == "discover":
         client = GatewayClient(os.environ["GATEWAY_URL"], os.environ["WORKSPACE_REGION"])
         return {"status": "SUCCESS", "operation": operation, **client.discover()}
+    if operation in ("prepare_batch", "check_batch", "start_batch"):
+        region = os.environ["WORKSPACE_REGION"]
+        try:
+            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+            bucket = f"afl-template-agent-{account}-{region}"
+            s3 = boto3.client("s3", region_name=region)
+            store = Storage(s3, bucket)
+            if operation != "start_batch":
+                return prepare_batch(s3, store, bucket, payload, persist=operation == "prepare_batch")
+            root, batch = validate_batch(store, payload.get("scenario_id"), payload.get("batch_id"))
+            if not store.claim(root + "/batch-start.json", {"batch_id": batch["batch_id"]}):
+                return {"status": "ALREADY_STARTED", "batch_id": batch["batch_id"]}
+            # Track background work while the invocation returns promptly.
+            task_id = app.add_async_task("template_batch")
+            def worker():
+                try:
+                    execute_batch(store, root, batch, generate_configured_set)
+                finally:
+                    app.complete_async_task(task_id)
+            try:
+                threading.Thread(target=worker, daemon=True).start()
+            except Exception:
+                app.complete_async_task(task_id)
+                raise
+            return {"status": "STARTED", "batch_id": batch["batch_id"]}
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            return {"status": "REJECTED", "reason": reason}
     if operation in ("prepare_configured_set", "check_configured_set"):
         region = os.environ["WORKSPACE_REGION"]
         try:
@@ -38,45 +110,7 @@ def invoke(payload):
                 reason = f"{reason}: {code}"
             return {"status": "REJECTED", "reason": reason}
     if operation == "generate_configured_set":
-        run = payload.get("run_id")
-        scenario = payload.get("scenario_id")
-        team = payload.get("team_id")
-        if (not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)
-                or not isinstance(scenario, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", scenario)):
-            return {"status": "REJECTED", "reason": "Invalid run or scenario ID"}
-        region = os.environ["WORKSPACE_REGION"]
-        try:
-            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
-            bucket = f"afl-template-agent-{account}-{region}"
-            store = Storage(boto3.client("s3", region_name=region), bucket)
-            manifest = store.read_json(f"scenarios/{scenario}/runs/{run}/manifest.json")
-            _, scenes = configured_manifest(manifest, scenario, run, team)
-        except Exception as exc:
-            return {"status": "REJECTED", "reason": type(exc).__name__}
-        client = GatewayClient(os.environ["GATEWAY_URL"], region)
-        try:
-            check = client.generate_team_image({"scenario_id": scenario, "run_id": run,
-                "team_id": team, "scene_id": scenes[0], "attempt_id": "config-probe"})
-            if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2}:
-                raise ValueError("Incompatible Lambda")
-        except Exception as exc:
-            return {"status": "REJECTED", "reason": "Configured Lambda preflight failed: " + type(exc).__name__}
-        results = {}
-        for scene in scenes:
-            try:
-                response = client.generate_team_image({"scenario_id": scenario,
-                    "run_id": run, "team_id": team, "scene_id": scene, "attempt_id": "attempt-1"})
-                result = json.loads(response["content"][0]["text"])
-                if response.get("isError") or not isinstance(result, dict):
-                    raise ValueError("Invalid MCP result")
-                results[scene] = result
-            except Exception as exc:
-                results[scene] = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
-            if results[scene].get("status") != "SUCCESS":
-                break
-        return {"status": "SUCCESS" if len(results) == len(scenes) and all(
-                    r.get("status") == "SUCCESS" for r in results.values()) else "INCOMPLETE",
-                "operation": operation, "run_id": run, "results": results}
+        return generate_configured_set(payload)
     if operation == "generate_team_set":
         run = payload.get("run_id")
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):

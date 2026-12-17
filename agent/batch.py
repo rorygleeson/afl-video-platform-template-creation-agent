@@ -1,0 +1,140 @@
+"""Runtime-owned all-team planning and asynchronous, checkpointed generation."""
+import uuid
+from tools.scenario_config import (
+    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest,
+)
+from tools.master_assets import pin_png, pin_json
+from agent.preparation import CONFIG_PREFIX
+
+MAX_BATCH_EDITS = 60
+
+
+def discover_teams(s3, bucket, sport):
+    prefix = f"references/{sport}/"
+    teams = set()
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            rest = obj["Key"][len(prefix):].split("/")
+            if len(rest) == 2 and rest[1] == "kit.png":
+                teams.add(identifier(rest[0]))
+    return sorted(teams)
+
+
+def prepare_batch(s3, store, bucket, payload, persist):
+    sport = identifier(payload.get("sport"))
+    name = identifier(payload.get("scenario"))
+    scenario = storage_id(sport, name)
+    if payload.get("all_teams") is not True:
+        raise ValueError("Batch requires all_teams=true")
+    teams = discover_teams(s3, bucket, sport)
+    expected = payload.get("expected_teams")
+    if expected is not None and (type(expected) is not int or expected != len(teams)):
+        raise ValueError(f"Expected {expected} master teams; discovered {len(teams)}")
+    if not teams:
+        raise ValueError("No master team kits")
+    versions = {}
+    def read(path):
+        value, pointer = pin_json(s3, bucket, CONFIG_PREFIX + path)
+        versions[path] = pointer
+        return value
+    config = load_config_from(read, sport, name)
+    scenes = payload.get("scenes")
+    if scenes is None:
+        scenes = list(config)
+    if (not isinstance(scenes, list) or not 1 <= len(scenes) <= MAX_SCENES
+            or any(not isinstance(scene, str) for scene in scenes)
+            or len(set(scenes)) != len(scenes) or not set(scenes) <= set(config)):
+        raise ValueError(f"Select 1 to {MAX_SCENES} distinct configured scenes")
+    if len(teams) * len(scenes) > MAX_BATCH_EDITS:
+        raise ValueError(f"Batch exceeds {MAX_BATCH_EDITS} edits; select fewer scenes")
+    # Read shared assets exactly once, so all child manifests have identical versions.
+    originals = {scene: pin_png(s3, bucket,
+                    f"scenarios/{scenario}/input/master/{config[scene]['filename']}") for scene in scenes}
+    kits = {team: pin_png(s3, bucket, f"references/{sport}/{team}/kit.png") for team in teams}
+    batch_id = uuid.uuid4().hex
+    runs = {}
+    manifests = {}
+    scene_meta = [{"id": s, "filename": config[s]["filename"],
+                   "prompt_sha256": digest(config[s]["prompt_layers"])} for s in scenes]
+    for team in teams:
+        run = uuid.uuid4().hex
+        runs[team] = run
+        items = {s: {"original": originals[s], "references": [kits[team]],
+                     "allowed_attempts": ["attempt-1"], "filename": config[s]["filename"],
+                     "prompt_layers": config[s]["prompt_layers"],
+                     "prompt_sha256": digest(config[s]["prompt_layers"])} for s in scenes}
+        manifest = {"schema_version": 2, "scenario_id": scenario, "scenario_name": name,
+                    "sport": sport, "run_id": run, "scene_order": scenes,
+                    "items": {team: items}, "config_versions": versions,
+                    "prepared_by": "agentcore-runtime", "batch_id": batch_id}
+        configured_manifest(manifest, scenario, run, team)
+        manifests[team] = manifest
+    batch = {"schema_version": 1, "batch_id": batch_id, "sport": sport,
+             "scenario_id": scenario, "scenario_name": name, "teams": teams,
+             "runs": runs, "scenes": scene_meta, "max_paid_edits": len(teams)*len(scenes),
+             "config_versions": versions}
+    if persist:
+        for team in teams:
+            store.create_json(f"scenarios/{scenario}/runs/{runs[team]}/manifest.json", manifests[team])
+        store.create_json(f"scenarios/{scenario}/runs/{batch_id}/batch.json", batch)
+    return {**batch, "status": "READY" if persist else "CHECKED",
+            "batch_id": batch_id if persist else None, "runs": runs if persist else {}}
+
+
+def validate_batch(store, scenario, batch_id):
+    import re
+    if not isinstance(batch_id, str) or not re.fullmatch("[0-9a-f]{32}", batch_id):
+        raise ValueError("Invalid batch ID")
+    if not isinstance(scenario, str) or not re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", scenario):
+        raise ValueError("Invalid scenario ID")
+    root = f"scenarios/{scenario}/runs/{batch_id}"
+    batch = store.read_json(root + "/batch.json")
+    teams, runs = batch["teams"], batch["runs"]
+    scene_ids = [s["id"] for s in batch["scenes"]]
+    if (batch.get("schema_version") != 1 or batch["batch_id"] != batch_id
+            or batch["scenario_id"] != scenario or storage_id(batch["sport"], batch["scenario_name"]) != scenario
+            or not teams or len(set(teams)) != len(teams) or set(teams) != set(runs)
+            or len(set(runs.values())) != len(teams)
+            or not 1 <= len(scene_ids) <= MAX_SCENES
+            or len(teams) * len(scene_ids) != batch["max_paid_edits"]
+            or batch["max_paid_edits"] > MAX_BATCH_EDITS):
+        raise ValueError("Invalid batch scope")
+    for team in teams:
+        identifier(team)
+        run = runs[team]
+        if not isinstance(run, str) or not re.fullmatch("[0-9a-f]{32}", run):
+            raise ValueError("Invalid child run ID")
+        manifest = store.read_json(f"scenarios/{scenario}/runs/{run}/manifest.json")
+        _, order = configured_manifest(manifest, scenario, run, team)
+        if manifest.get("batch_id") != batch_id or order != scene_ids:
+            raise ValueError("Child manifest scope mismatch")
+        for scene in batch["scenes"]:
+            item = manifest["items"][team][scene["id"]]
+            if (item["prompt_sha256"] != scene["prompt_sha256"]
+                    or item["filename"] != scene["filename"]):
+                raise ValueError("Child manifest metadata mismatch")
+    return root, batch
+
+
+def execute_batch(store, root, batch, generate):
+    """Called once by the tracked background task; stop on first failed/uncertain child."""
+    outcomes = {}
+    status = "SUCCESS"
+    try:
+        for team in batch["teams"]:
+            store.create_json(f"{root}/progress/{team}-started.json", {"team_id": team})
+            outcome = generate({"operation": "generate_configured_set",
+                                "scenario_id": batch["scenario_id"],
+                                "run_id": batch["runs"][team], "team_id": team})
+            outcomes[team] = outcome
+            store.create_json(f"{root}/progress/{team}-result.json", outcome)
+            if outcome.get("status") != "SUCCESS":
+                status = "INCOMPLETE"
+                break
+    except Exception as exc:
+        status = "UNCERTAIN"
+        outcomes["batch_error"] = {"error_type": type(exc).__name__}
+    result = {"batch_id": batch["batch_id"], "status": status, "results": outcomes,
+              "production_approved": False}
+    store.create_json(root + "/batch-result.json", result)
+    return result
