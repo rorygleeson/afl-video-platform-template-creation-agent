@@ -2,6 +2,59 @@
 
 An AI agent designed to automate the creation of team-specific reference image templates for the [AFL Video Platform](https://github.com/rorygleeson/afl-video-platform).
 
+## IAM roles and permissions — deployed AWS configuration
+
+The three execution roles below were checked against the actual AWS CLI output on
+**17 December 2026** (account `134387458447`, region `us-east-1`). Each service uses
+its own role; the laptop never passes its AWS access keys or OpenAI API key to the
+agent. A **trust policy** controls who can assume a role. A **permissions policy**
+controls what the assumed role can do.
+
+```text
+Laptop (IAM user NewLaptop; signs AWS API request)
+    |
+    v
+AgentCore Runtime  [AFLTemplateAgentRuntimeRole]
+    |-- Bedrock / Claude: visual review and correction findings
+    |-- S3: read masters/config; write run/validation state
+    |-- CloudWatch / X-Ray: telemetry
+    |
+    v  Gateway MCP request (SigV4)
+AgentCore Gateway  [AFLTemplateAgentGatewayRole]
+    |
+    v  lambda:InvokeFunction
+Image editor Lambda  [AFLTemplateImageToolRole]
+    |-- S3: read pinned originals/kits and previous review; save candidates
+    |-- Secrets Manager: retrieve the OpenAI key
+    |-- OpenAI API: edit image
+    |-- CloudWatch Logs: execution logs
+```
+
+| Role | Trusted principal | Permissions and responsibility | Full policy |
+|---|---|---|---|
+| `AFLTemplateAgentRuntimeRole` | `bedrock-agentcore.amazonaws.com`, restricted to this account, region and Runtime name prefix | Claude inference, specific Gateway invocation, workspace listing/reads, run-state writes, explicit approved-asset write denial and telemetry | [Runtime role](#runtime-role-policy-and-trust) |
+| `AFLTemplateAgentGatewayRole` | `bedrock-agentcore.amazonaws.com`, restricted to this account, region and Gateway name prefix | Invoke only `afl-template-image-editor`; no direct S3, model or secret permissions | [Gateway role](#gateway-role-policy-and-trust) |
+| `AFLTemplateImageToolRole` | `lambda.amazonaws.com` | Read versioned originals/kits, read run records (including Claude FAIL findings), write attempt objects, retrieve one OpenAI secret, log execution | [Lambda role](#lambda-role-policy-and-trust) |
+
+The laptop initially uses the existing IAM user `NewLaptop` and its AWS CLI
+profile to deploy, upload inputs, invoke Runtime and download results. Its identity
+policy is not included in this service-role snapshot because it has not been
+retrieved/reviewed. It is separate from the three execution roles. The Runtime
+calls Claude and Gateway; Gateway calls Lambda; Lambda calls OpenAI. Runtime does
+not need Lambda invocation or Secrets Manager permissions; Gateway does not need
+access to the image assets. No IAM changes were required for the initial
+correction-workflow test. Live testing after redeployment is still required.
+
+**Security follow-up:** the current Lambda attempt-write resource wildcard also
+matches validation records, and Runtime's run-write permission also matches candidate
+records. Application code separates these responsibilities and uses conditional
+writes, but the IAM policies do not enforce that separation. Before production,
+narrow each role's write scope to its owned record types; review all attached
+policies, boundaries, SCPs and resource policies as appropriate. These are a snapshot,
+not a new provisioning script or a complete effective-access audit.
+
+[Full deployed IAM policy and trust JSON (appendix)](#appendix--deployed-iam-policies-and-trust-relationships).
+
 ## Multi-sport configuration — next deployment (17 December 2026)
 
 The original Richmond pilot was for Spectacular Mark. Its three original PNGs now
@@ -520,7 +573,7 @@ In S3 Console create the dedicated bucket, keep all public access blocked, enabl
 
 In [OpenAI API keys](https://platform.openai.com/api-keys), create or reuse an API project with billing and image editing access. In Secrets Manager Console create an Other type of secret named above, with JSON key OPENAI_API_KEY. Do not paste the secret into command history or GitHub. ChatGPT subscriptions do not include API usage.
 
-Create service-specific IAM roles with the documented trust policies and least-privilege resource permissions:
+Create service-specific IAM roles using the [IAM overview](#iam-roles-and-permissions--deployed-aws-configuration) and [full policy appendix](#appendix--deployed-iam-policies-and-trust-relationships):
 - Laptop identity: scoped input upload, report download, explicit approval writes, Runtime invocation.
 - Runtime: Bedrock model/inference-profile invocation, Gateway invocation, scoped workspace S3 read/write, logging.
 - Gateway: invoke only the designated Lambda.
@@ -934,3 +987,310 @@ Historical default inputs: scenarios/pilot/input/scene1-start-masked.png through
 
 Future approved-only export will mirror the verified production repository structure: export/scenarios/afl-grand-final-winning-kick/v1/teams/<team>/scene1-start-masked.png (and scene2/scene3). Human approval and verified 1080x1920 compatibility are required before export; manual CMD robocopy preview (/L) and copy into the production checkout are separate from agent generation. No automatic commit or publication. Production repository is unchanged.
 
+## Appendix — deployed IAM policies and trust relationships
+
+The following are the full **inline permissions policies and trust policies**
+returned by AWS IAM on 17 December 2026, formatted as JSON. The account-specific
+ARNs are intentional; replace them when deploying to another account or region.
+ARNs and role names are resource identifiers; no actual access keys, session tokens
+or OpenAI API key values are included. The Lambda managed logging policy is
+documented separately below. Do not assume this snapshot reflects future IAM changes.
+
+### Runtime role policy and trust
+
+Role: `AFLTemplateAgentRuntimeRole`  
+Inline policy: `AFLTemplateAgentRuntimePolicy`
+
+#### Permissions policy
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeClaude",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:us-east-1:134387458447:inference-profile/us.anthropic.claude-sonnet-4-6",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6"
+      ]
+    },
+    {
+      "Sid": "InvokeGateway",
+      "Effect": "Allow",
+      "Action": "bedrock-agentcore:InvokeGateway",
+      "Resource": "arn:aws:bedrock-agentcore:us-east-1:134387458447:gateway/afl-template-gateway-6ieowaxulm"
+    },
+    {
+      "Sid": "ListWorkspace",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::afl-template-agent-134387458447-us-east-1"
+    },
+    {
+      "Sid": "ReadWorkspace",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": [
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/references/*",
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/scenarios/*",
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/deployment/runtime/*"
+      ]
+    },
+    {
+      "Sid": "WriteWorkflowState",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/scenarios/*/runs/*"
+    },
+    {
+      "Sid": "ProtectApprovedAssets",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/scenarios/*/approved/*"
+    },
+    {
+      "Sid": "RuntimeLogGroups",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:DescribeLogStreams",
+        "logs:PutResourcePolicy"
+      ],
+      "Resource": "arn:aws:logs:us-east-1:134387458447:log-group:/aws/bedrock-agentcore/runtimes/*"
+    },
+    {
+      "Sid": "RuntimeLogStreams",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:us-east-1:134387458447:log-group:/aws/bedrock-agentcore/runtimes/*:log-stream:*"
+    },
+    {
+      "Sid": "DescribeLogs",
+      "Effect": "Allow",
+      "Action": "logs:DescribeLogGroups",
+      "Resource": "arn:aws:logs:us-east-1:134387458447:log-group:*"
+    },
+    {
+      "Sid": "RuntimeTracing",
+      "Effect": "Allow",
+      "Action": [
+        "xray:PutTraceSegments",
+        "xray:PutTelemetryRecords",
+        "xray:GetSamplingRules",
+        "xray:GetSamplingTargets"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "RuntimeMetrics",
+      "Effect": "Allow",
+      "Action": "cloudwatch:PutMetricData",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "bedrock-agentcore"
+        }
+      }
+    }
+  ]
+}
+```
+
+#### Trust policy
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "bedrock-agentcore.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": "134387458447"
+        },
+        "ArnLike": {
+          "aws:SourceArn": "arn:aws:bedrock-agentcore:us-east-1:134387458447:runtime/afl_template_agent-*"
+        }
+      }
+    }
+  ]
+}
+```
+
+### Gateway role policy and trust
+
+Role: `AFLTemplateAgentGatewayRole`  
+Inline policy: `AFLTemplateGatewayInvokePolicy`
+
+#### Permissions policy
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeImageEditingLambda",
+      "Effect": "Allow",
+      "Action": "lambda:InvokeFunction",
+      "Resource": [
+        "arn:aws:lambda:us-east-1:134387458447:function:afl-template-image-editor"
+      ]
+    }
+  ]
+}
+```
+
+#### Trust policy
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "bedrock-agentcore.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": "134387458447"
+        },
+        "ArnLike": {
+          "aws:SourceArn": "arn:aws:bedrock-agentcore:us-east-1:134387458447:gateway/afl-template-gateway-*"
+        }
+      }
+    }
+  ]
+}
+```
+
+### Lambda role policy and trust
+
+Role: `AFLTemplateImageToolRole`  
+Inline policy: `AFLTemplateImageToolPolicy`
+
+#### Permissions policy
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadReferenceImages",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": [
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/references/*",
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/scenarios/*/input/*"
+      ]
+    },
+    {
+      "Sid": "ReadRunState",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/scenarios/*/runs/*"
+      ]
+    },
+    {
+      "Sid": "WriteGenerationAttempts",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::afl-template-agent-134387458447-us-east-1/scenarios/*/runs/*/items/*/attempts/*"
+      ]
+    },
+    {
+      "Sid": "RetrieveOpenAIKey",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:us-east-1:134387458447:secret:afl-template-agent/openai-2Jyb6C"
+    }
+  ]
+}
+```
+
+#### Trust policy
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "lambda.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+```
+
+#### Attached AWS managed logging policy
+
+Previously confirmed attachment: `arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole`. The following is AWS's [published managed policy JSON](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSLambdaBasicExecutionRole.html) (default v1), not an independently retrieved account-specific policy version.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+### Read-only verification commands (Windows CMD)
+
+Retrieve the current inline policies:
+
+```cmd
+aws iam get-role-policy --role-name AFLTemplateAgentRuntimeRole --policy-name AFLTemplateAgentRuntimePolicy --query PolicyDocument --output json
+aws iam get-role-policy --role-name AFLTemplateAgentGatewayRole --policy-name AFLTemplateGatewayInvokePolicy --query PolicyDocument --output json
+aws iam get-role-policy --role-name AFLTemplateImageToolRole --policy-name AFLTemplateImageToolPolicy --query PolicyDocument --output json
+```
+
+Retrieve the current trust policies:
+
+```cmd
+aws iam get-role --role-name AFLTemplateAgentRuntimeRole --query Role.AssumeRolePolicyDocument --output json
+aws iam get-role --role-name AFLTemplateAgentGatewayRole --query Role.AssumeRolePolicyDocument --output json
+aws iam get-role --role-name AFLTemplateImageToolRole --query Role.AssumeRolePolicyDocument --output json
+```
+
+Check all managed policy attachments and inline policy names, including any changes
+since this snapshot:
+
+```cmd
+for %R in (AFLTemplateAgentRuntimeRole AFLTemplateAgentGatewayRole AFLTemplateImageToolRole) do aws iam list-attached-role-policies --role-name %R
+for %R in (AFLTemplateAgentRuntimeRole AFLTemplateAgentGatewayRole AFLTemplateImageToolRole) do aws iam list-role-policies --role-name %R
+```
+
+IAM references: [AgentCore Runtime permissions](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-permissions.html), [AgentCore Gateway permissions](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-prerequisites-permissions.html), [Lambda execution role](https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html).
