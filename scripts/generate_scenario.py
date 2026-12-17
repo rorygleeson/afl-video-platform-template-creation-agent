@@ -13,6 +13,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from tools.scenario_config import storage_id, identifier, MAX_SCENES
+from scripts.review_results import attach_review
 
 
 def monitor_progress(session, bucket, root, stop, team, scenes):
@@ -30,6 +31,12 @@ def monitor_progress(session, bucket, root, stop, team, scenes):
                 if base + "result.json" in keys:
                     with s3.get_object(Bucket=bucket, Key=base + "result.json")["Body"] as body:
                         status = json.load(body).get("status", "UNKNOWN")
+                    if status == "SUCCESS":
+                        if base + "validation.json" in keys:
+                            with s3.get_object(Bucket=bucket, Key=base + "validation.json")["Body"] as body:
+                                status = "CLAUDE " + json.load(body).get("verdict", "UNKNOWN")
+                        else:
+                            status = "GENERATED; reviewing"
                 elif base + "candidate.png" in keys:
                     status = "SAVED; awaiting result"
                 elif base + "request.json" in keys:
@@ -123,6 +130,7 @@ def main():
         p.error("Invalid run ID returned by Runtime")
     root = f"scenarios/{scenario}/runs/{run}"
     print(f"Account {account}; {args.sport}/{args.scenario}/{team}; up to {len(scenes)} paid edits; run {run}")
+    print(f"Up to {len(scenes)} additional paid Claude reviews.")
     if input("Proceed? [y/N]: ").strip().lower() != "y":
         print("Cancelled. Prepared manifest remains; no image generation requested.")
         return
@@ -165,6 +173,7 @@ def main():
             for k in totals:
                 totals[k] += usage[k]
         if result.get("status") == "SUCCESS":
+            attach_review(s3, bucket, base, result, metadata[scene]["prompt_sha256"])
             path = output / metadata[scene]["filename"]
             try:
                 if (result.get("candidate_key") != base + "/candidate.png"
@@ -180,7 +189,8 @@ def main():
             except Exception as exc:
                 result["download_error"] = type(exc).__name__
     complete = all(results[s].get("status") == "SUCCESS" and
-                   not results[s].get("download_error") for s in scenes)
+                   not results[s].get("download_error") and
+                   results[s].get("validation", {}).get("verdict") == "PASS" for s in scenes)
     report = {"run_id": run, "sport": args.sport, "scenario": args.scenario, "team": team,
               "prompt_sha256": {s: metadata[s]["prompt_sha256"] for s in scenes}, "status": "SUCCESS" if complete else "INCOMPLETE",
               "results": results, "known_usage_totals": totals,

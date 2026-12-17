@@ -5,6 +5,7 @@ import re
 import time
 from botocore.exceptions import ClientError
 from tools.scenario_config import identifier
+from scripts.review_results import attach_review
 
 POLL_SECONDS = 10
 MAX_POLL_SECONDS = 8 * 3600
@@ -56,6 +57,7 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
             all_results[f"{team}/{sid}"] = result
             if result.get("status") != "SUCCESS":
                 continue
+            attach_review(s3, bucket, base, result, scene["prompt_sha256"])
             try:
                 if (result.get("candidate_key") != base + "/candidate.png"
                         or not result.get("version_id")
@@ -73,6 +75,7 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
                 result["download_error"] = type(exc).__name__
     complete = len(all_results) == batch["max_paid_edits"] and all(
         result.get("status") == "SUCCESS" and not result.get("download_error")
+        and result.get("validation", {}).get("verdict") == "PASS"
         for result in all_results.values())
     report = {"batch_id": batch["batch_id"], "status": "SUCCESS" if complete else "INCOMPLETE",
               "production_approved": False, "results": all_results}
@@ -126,6 +129,7 @@ def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
     validate_response(batch, scenario, args.sport, args.expected_teams)
     print(f"Teams: {', '.join(batch['teams'])}")
     print(f"{len(batch['teams'])} teams × {len(batch['scenes'])} scenes = {batch['max_paid_edits']} maximum paid edits.")
+    print(f"Up to {batch['max_paid_edits']} additional paid Claude reviews.")
     if args.check_assets:
         print("Runtime check complete. No writes or generation.")
         return

@@ -1,14 +1,16 @@
-"""Connectivity probes and bounded configured scenario generation; validation not enabled."""
+"""AgentCore orchestration, generation and conservative Claude visual verification."""
 import os
 import re
 import json
 import threading
 import boto3
 from tools.s3_storage import Storage
-from tools.scenario_config import configured_manifest
+from tools.scenario_config import configured_manifest, load_config_from
+from tools.master_assets import pin_json
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
-from agent.preparation import prepare
+from agent.preparation import prepare, CONFIG_PREFIX
+from agent.validator import validate_candidate, bedrock_client
 from agent.batch import prepare_batch, validate_batch, execute_batch
 from tools.gateway_client import GatewayClient
 
@@ -52,8 +54,17 @@ def generate_configured_set(payload):
             results[scene] = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
         if results[scene].get("status") != "SUCCESS":
             break
+        try:
+            verification = validate_candidate(store, bedrock_client(region), os.environ["CLAUDE_MODEL_ID"],
+                scenario, run, manifest["sport"], team, scene, manifest["items"][team][scene])
+        except Exception as exc:
+            verification = {"verdict": "NEEDS_REVIEW", "issues": [type(exc).__name__]}
+        results[scene]["validation"] = verification
+        if verification.get("verdict") != "PASS":
+            break
     return {"status": "SUCCESS" if len(results) == len(scenes) and all(
-                r.get("status") == "SUCCESS" for r in results.values()) else "INCOMPLETE",
+                r.get("status") == "SUCCESS" and r.get("validation", {}).get("verdict") == "PASS"
+                for r in results.values()) else "INCOMPLETE",
             "operation": operation, "run_id": run, "results": results}
 
 @app.entrypoint
@@ -111,6 +122,34 @@ def invoke(payload):
             return {"status": "REJECTED", "reason": reason}
     if operation == "generate_configured_set":
         return generate_configured_set(payload)
+    if operation == "validate_pilot":
+        run = payload.get("run_id")
+        if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
+            return {"status": "REJECTED", "reason": "Invalid pilot run ID"}
+        region = os.environ["WORKSPACE_REGION"]
+        try:
+            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+            bucket = f"afl-template-agent-{account}-{region}"
+            s3 = boto3.client("s3", region_name=region)
+            store = Storage(s3, bucket)
+            manifest = store.read_json(f"scenarios/pilot/runs/{run}/manifest.json")
+            if manifest["scenario_id"] != "pilot" or manifest["run_id"] != run:
+                raise ValueError("Pilot manifest mismatch")
+            config = load_config_from(lambda path: pin_json(s3, bucket, CONFIG_PREFIX + path)[0],
+                                      "afl", "spectacular-mark")
+            model = os.environ["CLAUDE_MODEL_ID"]
+            results = {}
+            for scene in ("scene1", "scene2", "scene3"):
+                work = dict(manifest["items"]["richmond"][scene],
+                            prompt_layers=config[scene]["prompt_layers"])
+                try:
+                    results[scene] = validate_candidate(store, bedrock_client(region), model,
+                                        "pilot", run, "afl", "richmond", scene, work, legacy=True)
+                except Exception as exc:
+                    results[scene] = {"verdict": "NEEDS_REVIEW", "issues": [type(exc).__name__]}
+            return {"status": "REVIEWED", "run_id": run, "results": results}
+        except Exception as exc:
+            return {"status": "REJECTED", "reason": type(exc).__name__}
     if operation == "generate_team_set":
         run = payload.get("run_id")
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):

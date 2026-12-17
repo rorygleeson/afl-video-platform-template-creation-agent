@@ -89,7 +89,7 @@ reads and snapshots the exact config versions itself. No rebuild for routine con
 edits once the updated Runtime is deployed. Root-level scenario and reference images
 remain Git-ignored.
 
-Eighteen offline unit tests include two sports through mocked Runtime/Lambda calls,
+Twenty-four offline unit tests include two sports through mocked Runtime/Lambda calls,
 cross-sport reference rejection, adding new scenarios/sports without changing code,
 and prompt checksum verification. Real AWS permissions, MCP calls and image quality
 for this version still need live verification.
@@ -101,8 +101,8 @@ rules, sport-specific garment rules, scenario instructions, and an optional per-
 prompt object. A scenario defines ordered scene IDs and PNG filenames. Edit/add config
 files to add sports, scenes or prompts; no code rebuild is needed for those changes
 after the new Lambda and Runtime have been deployed. Do not override global
-preservation rules. Validation instructions are captured but Claude visual validation
-and correction are still **not implemented**.
+preservation rules. Validation instructions drive Claude visual assessment inside Runtime.
+The validator is implemented in source; live cloud verification and automatic correction are pending.
 
 Runtime reads the selected S3 config and masters, validates them and snapshots all
 prompt layers with SHA-256 per scene into an S3 run manifest. The laptop sends the
@@ -213,9 +213,7 @@ scenarios/<sport>/<scenario>/output/<run-id>/<team> with report.json. It confirm
 paid edit count, displays read-only S3 progress and stops on the first failed or
 uncertain attempt. One team and at most four scenes per invocation are intentionally
 supported in this bounded synchronous iteration; larger scenarios may be divided into
-explicit scene batches. All-team background scheduling is implemented in source (see below). Claude
-validation, automatic correction, automatic resume, production dimensions and approved
-export remain future work. Do not blindly repeat uncertain runs.
+explicit scene batches. All-team background scheduling is implemented in source (see below). Claude validation is implemented in source; automatic correction, automatic resume, production dimensions and approved export remain future work. Do not blindly repeat uncertain runs.
 
 ### All-team generation — cloud background batch
 
@@ -256,8 +254,53 @@ a start result is uncertain, inspect its S3 records before proceeding; a batch w
 a start record cannot be automatically restarted. Verify the Runtime session maximum
 lifetime and scoped S3 ListBucket/GetObject/PutObject permissions at deployment.
 The SDK background task lifecycle is described in [AWS Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html).
-Real AWS integration and Claude validation are still pending; do not authorise 54
+Real AWS integration and Claude validation testing are still pending; do not authorise 54
 paid edits until the one-team and background batch paths have passed cloud tests.
+
+### Claude visual validation — Runtime
+
+After a successful Lambda image edit, Runtime reads the authoritative result.json,
+the exact candidate S3 version, the original and all kit reference versions from
+the run manifest. It checks stored SHA-256 checksums and PNG limits before calling
+Claude through Bedrock Converse. No local image analysis, additional Gateway tool
+or OpenAI request is involved. It combines the global, sport, scenario and scene
+validation instructions and labels the original, reference(s) and candidate.
+
+A completed assessment returns PASS, FAIL or NEEDS_REVIEW with issues and correction
+instructions. Strict JSON/schema checks reject contradictory PASS verdicts, missing
+findings, malformed/unfinished output, or unreadable/mismatched assets. The review
+does not resize the master or candidate; images outside Bedrock's PNG size/dimension
+limits are flagged for review rather than submitting unsupported input. Inference
+usage is recorded if known. A conditional validation-request.json claim prevents
+automatic duplicate Claude submissions; the result is independently saved as
+validation.json beside the original attempt result. A Claude PASS is never human
+approval or proof of production image dimensions.
+
+This milestone performs at most one initial edit and one Claude assessment per
+scene. On FAIL or NEEDS_REVIEW the configured run and any parent batch stop, preserving
+the candidate and findings. Automatic correction/retry is not implemented yet.
+The client combines generation and validation outcomes, never reporting complete
+success if any review is missing or unsuccessful.
+
+After updating Runtime and verifying IAM and S3 configuration, test the three
+previously generated Richmond candidates without making new OpenAI edits:
+
+```cmd
+python -m scripts.validate_pilot --runtime-arn YOUR_RUNTIME_ARN --run-id 2c86aa2ce2204081a58a6681d6bb3f6c
+```
+
+Confirmation authorises up to three paid Bedrock calls. Runtime loads the current
+Spectacular Mark validation configuration but uses yesterday's actual original,
+kit and candidate object versions. The verdict records identify this as a legacy
+review, not a claim about which original generation prompt was used. Repeat
+invocations return existing matching review records; uncertain claims are flagged.
+Claude verdict quality requires manual comparison with known-good and known-bad
+examples before full batch generation. Validate input bounds against
+[AWS Converse message restrictions](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html).
+The execution role must have Bedrock invocation access and versioned S3 reads for
+originals, references and candidates, plus conditional writes for validation records.
+No IAM change was made automatically.
+
 
 ## Purpose
 

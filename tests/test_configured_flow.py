@@ -13,6 +13,9 @@ from unittest.mock import patch
 from tools.scenario_config import digest, load_config, storage_id
 from tools.master_assets import PNG_SIGNATURE
 
+def fake_png(data=b''):
+    return PNG_SIGNATURE + b'\x00\x00\x00\x0dIHDR' + b'\x00\x00\x00\x01' * 2 + data
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -27,6 +30,7 @@ class ConfiguredFlowTests(unittest.TestCase):
     def setUp(self):
         self.objects = {}
         self.edits = []
+        self.reviews = []
         self.gateway_calls = []
         self.run = "a" * 32
         self.team = "example_team"
@@ -34,7 +38,7 @@ class ConfiguredFlowTests(unittest.TestCase):
 
         def edit(key, model, size, quality, original, refs, prompt):
             self.edits.append((original, refs, prompt))
-            return b"fake output", {"width": 1024, "height": 1536}
+            return fake_png(b"output"), {"width": 1024, "height": 1536}
 
         class Storage:
             def __init__(inner, client, bucket):
@@ -90,6 +94,8 @@ class ConfiguredFlowTests(unittest.TestCase):
 
         modules = {
             "boto3": types.SimpleNamespace(client=client),
+            "botocore": types.ModuleType("botocore"),
+            "botocore.exceptions": types.SimpleNamespace(ClientError=type("ClientError", (Exception,), {})),
             "tools.s3_storage": types.SimpleNamespace(Storage=Storage),
             "tools.openai_editor": types.SimpleNamespace(edit=edit),
             "tools.gateway_client": types.SimpleNamespace(GatewayClient=Gateway),
@@ -102,10 +108,16 @@ class ConfiguredFlowTests(unittest.TestCase):
         patch.dict(os.environ, {
             "WORKSPACE_BUCKET": "fake", "WORKSPACE_REGION": "us-east-1",
             "GATEWAY_URL": "fake", "OPENAI_SECRET_ID": "fake",
-            "IMAGE_MODEL": "fake", "IMAGE_SIZE": "1024x1536", "IMAGE_QUALITY": "medium"
+            "IMAGE_MODEL": "fake", "IMAGE_SIZE": "1024x1536", "IMAGE_QUALITY": "medium", "CLAUDE_MODEL_ID": "test-claude"
         }).start()
         self.handler = load_module("test_image_handler", "lambda/image_editor/handler.py")
         self.runtime = load_module("test_agent_runtime", "agent/runtime.py")
+        def converse(**kwargs):
+            self.reviews.append(kwargs)
+            return {"stopReason": "end_turn",
+                    "output": {"message": {"content": [{"text": '{"verdict":"PASS","issues":[],"correction_instructions":""}'}]}},
+                    "usage": {"inputTokens": 10, "outputTokens": 5}}
+        self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
 
     def setup_run(self, sport, scenario):
         self.scenario = storage_id(sport, scenario)
@@ -115,10 +127,10 @@ class ConfiguredFlowTests(unittest.TestCase):
             self.objects[key] = data
             return {"key": key, "version_id": "test-version",
                     "sha256": hashlib.sha256(data).hexdigest()}
-        kit = pointer(f"references/{sport}/{self.team}/kit.png", sport.encode())
+        kit = pointer(f"references/{sport}/{self.team}/kit.png", fake_png(sport.encode()))
         work = {}
         for scene, item in config.items():
-            original = pointer(f"scenarios/{self.scenario}/input/master/{item['filename']}", scene.encode())
+            original = pointer(f"scenarios/{self.scenario}/input/master/{item['filename']}", fake_png(scene.encode()))
             work[scene] = {"original": original, "references": [kit], "allowed_attempts": ["attempt-1"],
                            "prompt_layers": item["prompt_layers"], "prompt_sha256": digest(item["prompt_layers"])}
         self.objects[self.root + "/manifest.json"] = {
@@ -142,8 +154,10 @@ class ConfiguredFlowTests(unittest.TestCase):
                 self.assertEqual(len(self.gateway_calls), count + 1)
                 self.assertEqual(self.gateway_calls[0]["attempt_id"], "config-probe")
                 self.assertEqual(len(self.edits), count)
+                self.assertEqual(len(self.reviews), count)
+                self.reviews.clear()
                 for _, refs, prompt in self.edits:
-                    self.assertEqual(refs, [sport.encode()])
+                    self.assertEqual(refs, [fake_png(sport.encode())])
                     self.assertIn(term, prompt)
                 if sport == "cricket":
                     self.assertNotIn("guernsey", self.edits[0][2])
@@ -154,9 +168,9 @@ class ConfiguredFlowTests(unittest.TestCase):
         config_root = ROOT / "config"
         for relative in ("prompts/global.json", "prompts/afl.json", "scenarios/afl/spectacular-mark.json"):
             self.objects["scenarios/_config/input/" + relative] = (config_root / relative).read_bytes()
-        self.objects["references/afl/example_team/kit.png"] = PNG_SIGNATURE + b"kit"
+        self.objects["references/afl/example_team/kit.png"] = fake_png(b"kit")
         for scene in ("scene1", "scene2", "scene3"):
-            self.objects[f"scenarios/afl--spectacular-mark/input/master/{scene}-start-masked.png"] = PNG_SIGNATURE + scene.encode()
+            self.objects[f"scenarios/afl--spectacular-mark/input/master/{scene}-start-masked.png"] = fake_png(scene.encode())
         selection = {"sport": "afl", "scenario": "spectacular-mark", "team_id": self.team}
         before = set(self.objects)
         check = self.runtime.invoke(dict(selection, operation="check_configured_set"))
@@ -186,10 +200,10 @@ class ConfiguredFlowTests(unittest.TestCase):
         for relative in ("prompts/global.json", "prompts/afl.json", "scenarios/afl/spectacular-mark.json"):
             self.objects["scenarios/_config/input/" + relative] = (root / relative).read_bytes()
         for team in ("richmond", "carlton"):
-            self.objects[f"references/afl/{team}/kit.png"] = PNG_SIGNATURE + team.encode()
+            self.objects[f"references/afl/{team}/kit.png"] = fake_png(team.encode())
         self.objects["references/afl/old/pilot/kit.png"] = PNG_SIGNATURE
         for s in ("scene1", "scene2", "scene3"):
-            self.objects[f"scenarios/afl--spectacular-mark/input/master/{s}-start-masked.png"] = PNG_SIGNATURE + s.encode()
+            self.objects[f"scenarios/afl--spectacular-mark/input/master/{s}-start-masked.png"] = fake_png(s.encode())
         return {"sport": "afl", "scenario": "spectacular-mark", "all_teams": True,
                 "expected_teams": 2}
 
@@ -228,7 +242,7 @@ class ConfiguredFlowTests(unittest.TestCase):
                      "geelong", "gold-coast", "gws", "hawthorn", "melbourne",
                      "north-melbourne", "port-adelaide", "st-kilda", "sydney",
                      "west-coast", "western-bulldogs"):
-            self.objects[f"references/afl/{team}/kit.png"] = PNG_SIGNATURE + team.encode()
+            self.objects[f"references/afl/{team}/kit.png"] = fake_png(team.encode())
         before = set(self.objects)
         planned = self.runtime.invoke(dict(selection, expected_teams=18, operation="check_batch"))
         self.assertEqual(planned["status"], "CHECKED")
@@ -266,6 +280,53 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertEqual(self.gateway_calls, [])
         self.assertEqual(self.edits, [])
         self.assertEqual(self.objects, {})
+
+    def test_failed_visual_verification_stops_next_scene(self):
+        self.setup_run("afl", "spectacular-mark")
+        def converse(**kwargs):
+            self.reviews.append(kwargs)
+            return {"stopReason": "end_turn",
+                    "output": {"message": {"content": [{"text": '{"verdict":"FAIL","issues":["Opponent changed"],"correction_instructions":"Preserve opponent"}'}]}}}
+        self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
+        result = self.runtime.invoke(self.payload)
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertEqual(result["results"]["scene1"]["validation"]["verdict"], "FAIL")
+        self.assertEqual(len(self.edits), 1)
+        self.assertEqual(len(self.reviews), 1)
+
+    def test_duplicate_generation_and_review_do_not_repeat_paid_calls(self):
+        self.setup_run("afl", "spectacular-mark")
+        first = self.runtime.invoke(self.payload)
+        self.assertEqual(first["status"], "SUCCESS")
+        again = self.runtime.invoke(self.payload)
+        self.assertEqual(again["status"], "SUCCESS")
+        self.assertEqual(len(self.reviews), 3)
+        self.assertEqual(len(self.edits), 3)
+
+    def test_pilot_validation_uses_original_historical_kit_and_no_gateway_calls(self):
+        self.seed_batch()
+        root = f"scenarios/pilot/runs/{self.run}"
+        def pointer(key, data):
+            self.objects[key] = data
+            return {"key": key, "version_id": "test-version", "sha256": hashlib.sha256(data).hexdigest()}
+        kit = pointer(f"references/afl/richmond/pilot/{self.run}/kit.png", fake_png(b"old-kit"))
+        items = {}
+        for scene in ("scene1", "scene2", "scene3"):
+            base = f"{root}/items/richmond/{scene}/attempts/attempt-1"
+            original = pointer(f"scenarios/pilot/input/{self.run}/{scene}.png", fake_png(b"old-original"))
+            candidate = pointer(base + "/candidate.png", fake_png(b"old-candidate"))
+            self.objects[base + "/result.json"] = {"status": "SUCCESS", "candidate_key": candidate["key"],
+                "version_id": candidate["version_id"], "sha256": candidate["sha256"]}
+            items[scene] = {"original": original, "references": [kit], "allowed_attempts": ["attempt-1"]}
+        self.objects[root + "/manifest.json"] = {"scenario_id": "pilot", "run_id": self.run,
+                                                "items": {"richmond": items}}
+        result = self.runtime.invoke({"operation": "validate_pilot", "run_id": self.run})
+        self.assertEqual(result["status"], "REVIEWED")
+        self.assertEqual(len(self.reviews), 3)
+        self.assertEqual(self.gateway_calls, [])
+        self.assertEqual(self.edits, [])
+        images = [block["image"]["source"]["bytes"] for block in self.reviews[0]["messages"][0]["content"] if "image" in block]
+        self.assertEqual(images, [fake_png(b"old-original"), fake_png(b"old-kit"), fake_png(b"old-candidate")])
 
     def test_mismatched_sport_reference_fails_before_paid_edit(self):
         self.setup_run("cricket", "ashes-winning-six")

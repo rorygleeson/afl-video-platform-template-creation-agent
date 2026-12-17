@@ -18,7 +18,7 @@ def build():
                     "--implementation", "cp", "--python-version", "3.12",
                     "--abi", "cp312", "--only-binary=:all:", "--target", str(stage),
                     "-r", str(ROOT / "agent/requirements.txt")], check=True)
-    for folder, names in {"agent": ("__init__.py", "runtime.py", "strands_agent.py", "preparation.py", "batch.py"),
+    for folder, names in {"agent": ("__init__.py", "runtime.py", "strands_agent.py", "preparation.py", "batch.py", "validator.py"),
                           "tools": ("__init__.py", "gateway_client.py", "scenario_config.py", "s3_storage.py", "master_assets.py")}.items():
         (stage / folder).mkdir(exist_ok=True)
         for name in names:
