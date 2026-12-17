@@ -31,6 +31,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.objects = {}
         self.edits = []
         self.reviews = []
+        self.timeline = []
         self.gateway_calls = []
         self.run = "a" * 32
         self.team = "example_team"
@@ -38,6 +39,7 @@ class ConfiguredFlowTests(unittest.TestCase):
 
         def edit(key, model, size, quality, original, refs, prompt):
             self.edits.append((original, refs, prompt))
+            self.timeline.append('generate')
             return fake_png(b"output"), {"width": 1024, "height": 1536}
 
         class Storage:
@@ -104,6 +106,7 @@ class ConfiguredFlowTests(unittest.TestCase):
             "bedrock_agentcore.runtime": types.SimpleNamespace(BedrockAgentCoreApp=App),
         }
         self.addCleanup(patch.stopall)
+        patch('builtins.print').start()
         patch.dict(sys.modules, modules).start()
         patch.dict(os.environ, {
             "WORKSPACE_BUCKET": "fake", "WORKSPACE_REGION": "us-east-1",
@@ -114,6 +117,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.runtime = load_module("test_agent_runtime", "agent/runtime.py")
         def converse(**kwargs):
             self.reviews.append(kwargs)
+            self.timeline.append('review')
             return {"stopReason": "end_turn",
                     "output": {"message": {"content": [{"text": '{"verdict":"PASS","issues":[],"correction_instructions":""}'}]}},
                     "usage": {"inputTokens": 10, "outputTokens": 5}}
@@ -155,6 +159,8 @@ class ConfiguredFlowTests(unittest.TestCase):
                 self.assertEqual(self.gateway_calls[0]["attempt_id"], "config-probe")
                 self.assertEqual(len(self.edits), count)
                 self.assertEqual(len(self.reviews), count)
+                self.assertEqual(self.timeline, ['generate'] * count + ['review'] * count)
+                self.timeline.clear()
                 self.reviews.clear()
                 for _, refs, prompt in self.edits:
                     self.assertEqual(refs, [fake_png(sport.encode())])
@@ -273,6 +279,34 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertNotIn(root + "/progress/richmond-started.json", self.objects)
         self.assertEqual(self.edits, [])
 
+    def test_batch_reviews_all_three_then_blocks_next_team_on_one_fail(self):
+        selection = self.seed_batch()
+        planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
+        reviews = iter([
+            {"verdict": "PASS", "issues": [], "correction_instructions": ""},
+            {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit"},
+            {"verdict": "PASS", "issues": [], "correction_instructions": ""},
+        ])
+        def converse(**kwargs):
+            self.reviews.append(kwargs)
+            self.timeline.append("review")
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(reviews))}]}}}
+        self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
+        class InlineThread:
+            def __init__(inner, target, **kw):
+                inner.target = target
+            def start(inner):
+                inner.target()
+        with patch.object(self.runtime.threading, "Thread", InlineThread):
+            self.runtime.invoke({"operation": "start_batch", "batch_id": planned["batch_id"],
+                                 "scenario_id": planned["scenario_id"]})
+        root = f"scenarios/{planned['scenario_id']}/runs/{planned['batch_id']}"
+        self.assertEqual(self.timeline, ["generate"]*3 + ["review"]*3)
+        self.assertEqual(self.objects[root + "/batch-result.json"]["status"], "INCOMPLETE")
+        child = self.objects[root + "/progress/carlton-result.json"]
+        self.assertEqual(child["review_counts"], {"PASS": 2, "FAIL": 1, "NEEDS_REVIEW": 0})
+        self.assertNotIn(root + "/progress/richmond-started.json", self.objects)
+
     def test_runtime_missing_config_rejects_before_paid_calls(self):
         result = self.runtime.invoke({"operation": "prepare_configured_set", "sport": "afl",
                                       "scenario": "spectacular-mark", "team_id": self.team})
@@ -281,18 +315,20 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertEqual(self.edits, [])
         self.assertEqual(self.objects, {})
 
-    def test_failed_visual_verification_stops_next_scene(self):
+    def test_failed_visual_verification_reviews_whole_team_before_stopping(self):
         self.setup_run("afl", "spectacular-mark")
         def converse(**kwargs):
             self.reviews.append(kwargs)
+            self.timeline.append('review')
             return {"stopReason": "end_turn",
                     "output": {"message": {"content": [{"text": '{"verdict":"FAIL","issues":["Opponent changed"],"correction_instructions":"Preserve opponent"}'}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         result = self.runtime.invoke(self.payload)
         self.assertEqual(result["status"], "INCOMPLETE")
         self.assertEqual(result["results"]["scene1"]["validation"]["verdict"], "FAIL")
-        self.assertEqual(len(self.edits), 1)
-        self.assertEqual(len(self.reviews), 1)
+        self.assertEqual(len(self.edits), 3)
+        self.assertEqual(len(self.reviews), 3)
+        self.assertEqual(self.timeline, ['generate'] * 3 + ['review'] * 3)
 
     def test_duplicate_generation_and_review_do_not_repeat_paid_calls(self):
         self.setup_run("afl", "spectacular-mark")

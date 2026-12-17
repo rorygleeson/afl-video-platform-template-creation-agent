@@ -13,7 +13,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from tools.scenario_config import storage_id, identifier, MAX_SCENES
-from scripts.review_results import attach_review
+from scripts.review_results import attach_review, scene_status, usage_summary
 
 
 def monitor_progress(session, bucket, root, stop, team, scenes):
@@ -28,21 +28,7 @@ def monitor_progress(session, bucket, root, stop, team, scenes):
                 base = f"{root}/items/{team}/{scene}/attempts/attempt-1/"
                 keys = {o["Key"] for o in s3.list_objects_v2(
                     Bucket=bucket, Prefix=base).get("Contents", [])}
-                if base + "result.json" in keys:
-                    with s3.get_object(Bucket=bucket, Key=base + "result.json")["Body"] as body:
-                        status = json.load(body).get("status", "UNKNOWN")
-                    if status == "SUCCESS":
-                        if base + "validation.json" in keys:
-                            with s3.get_object(Bucket=bucket, Key=base + "validation.json")["Body"] as body:
-                                status = "CLAUDE " + json.load(body).get("verdict", "UNKNOWN")
-                        else:
-                            status = "GENERATED; reviewing"
-                elif base + "candidate.png" in keys:
-                    status = "SAVED; awaiting result"
-                elif base + "request.json" in keys:
-                    status = "IN PROGRESS"
-                else:
-                    status = "NOT STARTED"
+                status = scene_status(s3, bucket, base, keys)
                 states.append(f"{scene}: {status}")
             print(f"[{int(time.monotonic()-started)}s] " + " | ".join(states), flush=True)
         except Exception as exc:
@@ -82,7 +68,7 @@ def main():
         p.error("Runtime ARN must identify this account's template agent")
     bucket = f"afl-template-agent-{account}-{args.region}"
     client = session.client("bedrock-agentcore", config=Config(
-        read_timeout=330 * MAX_SCENES + 120, retries={"total_max_attempts": 1}))
+        read_timeout=(330 + 180) * MAX_SCENES + 120, retries={"total_max_attempts": 1}))
     def invoke(payload):
         response = client.invoke_agent_runtime(agentRuntimeArn=args.runtime_arn,
             runtimeSessionId=str(uuid.uuid4()), qualifier="DEFAULT",
@@ -195,6 +181,7 @@ def main():
               "prompt_sha256": {s: metadata[s]["prompt_sha256"] for s in scenes}, "status": "SUCCESS" if complete else "INCOMPLETE",
               "results": results, "known_usage_totals": totals,
               "scenes_with_known_usage": known, "production_approved": False}
+    report.update(usage_summary(results.values()))
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
     print("Candidates only: no visual approval, production export or automatic retry.")

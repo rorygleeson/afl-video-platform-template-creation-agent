@@ -1,5 +1,7 @@
 """Runtime-owned all-team planning and asynchronous, checkpointed generation."""
 import uuid
+import time
+from agent.events import event
 from tools.scenario_config import (
     load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest,
 )
@@ -120,14 +122,19 @@ def execute_batch(store, root, batch, generate):
     """Called once by the tracked background task; stop on first failed/uncertain child."""
     outcomes = {}
     status = "SUCCESS"
+    started = time.monotonic()
+    scope = {"batch_id": batch["batch_id"], "scenario_id": batch["scenario_id"]}
+    event("batch_started", **scope, team_count=len(batch["teams"]), max_paid_edits=batch["max_paid_edits"])
     try:
         for team in batch["teams"]:
             store.create_json(f"{root}/progress/{team}-started.json", {"team_id": team})
+            event("batch_team_started", **scope, team_id=team, run_id=batch["runs"][team])
             outcome = generate({"operation": "generate_configured_set",
                                 "scenario_id": batch["scenario_id"],
                                 "run_id": batch["runs"][team], "team_id": team})
             outcomes[team] = outcome
             store.create_json(f"{root}/progress/{team}-result.json", outcome)
+            event("batch_team_finished", **scope, team_id=team, run_id=batch["runs"][team], status=outcome.get("status"))
             if outcome.get("status") != "SUCCESS":
                 status = "INCOMPLETE"
                 break
@@ -137,4 +144,5 @@ def execute_batch(store, root, batch, generate):
     result = {"batch_id": batch["batch_id"], "status": status, "results": outcomes,
               "production_approved": False}
     store.create_json(root + "/batch-result.json", result)
+    event("batch_finished", **scope, status=status, teams_processed=len(outcomes), started=started)
     return result

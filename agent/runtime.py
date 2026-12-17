@@ -3,6 +3,7 @@ import os
 import re
 import json
 import threading
+import time
 import boto3
 from tools.s3_storage import Storage
 from tools.scenario_config import configured_manifest, load_config_from
@@ -11,6 +12,7 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
 from agent.preparation import prepare, CONFIG_PREFIX
 from agent.validator import validate_candidate, bedrock_client
+from agent.events import event
 from agent.batch import prepare_batch, validate_batch, execute_batch
 from tools.gateway_client import GatewayClient
 
@@ -42,7 +44,14 @@ def generate_configured_set(payload):
     except Exception as exc:
         return {"status": "REJECTED", "reason": "Configured Lambda preflight failed: " + type(exc).__name__}
     results = {}
+    scope = {"scenario_id": scenario, "run_id": run, "team_id": team}
+    if manifest.get("batch_id"):
+        scope["batch_id"] = manifest["batch_id"]
+    team_started = time.monotonic()
+    event("team_generation_started", **scope, scene_count=len(scenes))
     for scene in scenes:
+        started = time.monotonic()
+        event("image_generation_started", **scope, scene_id=scene, attempt_id="attempt-1")
         try:
             response = client.generate_team_image({"scenario_id": scenario,
                 "run_id": run, "team_id": team, "scene_id": scene, "attempt_id": "attempt-1"})
@@ -52,20 +61,39 @@ def generate_configured_set(payload):
             results[scene] = result
         except Exception as exc:
             results[scene] = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
-        if results[scene].get("status") != "SUCCESS":
-            break
+        generated = results[scene]
+        event("image_generation_finished", **scope, scene_id=scene, attempt_id="attempt-1",
+              status=generated.get("status"), error_type=generated.get("error_type"),
+              started=started, usage=generated.get("usage"))
+        if generated.get("status") != "SUCCESS":
+            event("team_stopped_during_generation", **scope, scene_id=scene,
+                  status=generated.get("status"), started=team_started)
+            return {"status": "INCOMPLETE", "operation": operation, "run_id": run, "results": results}
+    event("team_generation_finished", **scope, scene_count=len(scenes), started=team_started)
+
+    # Phase 2: every scene in the completed team is reviewed, even after a visual FAIL.
+    # Do not advance to another team or spend on corrections until the whole team is assessed.
+    review_started = time.monotonic()
+    event("team_review_started", **scope, scene_count=len(scenes))
+    for scene in scenes:
+        started = time.monotonic()
+        event("image_review_started", **scope, scene_id=scene, attempt_id="attempt-1")
         try:
             verification = validate_candidate(store, bedrock_client(region), os.environ["CLAUDE_MODEL_ID"],
                 scenario, run, manifest["sport"], team, scene, manifest["items"][team][scene])
         except Exception as exc:
             verification = {"verdict": "NEEDS_REVIEW", "issues": [type(exc).__name__]}
         results[scene]["validation"] = verification
-        if verification.get("verdict") != "PASS":
-            break
-    return {"status": "SUCCESS" if len(results) == len(scenes) and all(
-                r.get("status") == "SUCCESS" and r.get("validation", {}).get("verdict") == "PASS"
-                for r in results.values()) else "INCOMPLETE",
-            "operation": operation, "run_id": run, "results": results}
+        event("image_review_finished", **scope, scene_id=scene, attempt_id="attempt-1",
+              verdict=verification.get("verdict"), issue_count=len(verification.get("issues", [])),
+              started=started, usage=verification.get("usage"))
+    counts = {verdict: sum(r["validation"].get("verdict") == verdict for r in results.values())
+              for verdict in ("PASS", "FAIL", "NEEDS_REVIEW")}
+    status = "SUCCESS" if counts["PASS"] == len(scenes) else "INCOMPLETE"
+    event("team_review_finished", **scope, **counts, started=review_started)
+    event("team_finished", **scope, status=status, started=team_started)
+    return {"status": status, "operation": operation, "run_id": run, "results": results,
+            "review_counts": counts}
 
 @app.entrypoint
 def invoke(payload):

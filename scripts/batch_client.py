@@ -5,7 +5,7 @@ import re
 import time
 from botocore.exceptions import ClientError
 from tools.scenario_config import identifier
-from scripts.review_results import attach_review
+from scripts.review_results import attach_review, scene_status, usage_summary
 
 POLL_SECONDS = 10
 MAX_POLL_SECONDS = 8 * 3600
@@ -79,6 +79,7 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
         for result in all_results.values())
     report = {"batch_id": batch["batch_id"], "status": "SUCCESS" if complete else "INCOMPLETE",
               "production_approved": False, "results": all_results}
+    report.update(usage_summary(all_results.values()))
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Downloaded report: {output / 'report.json'}; {report['status']}")
 
@@ -95,7 +96,13 @@ def monitor(s3, bucket, scenario, scenario_dir, batch):
                 break
             finished = [team for team in batch["teams"] if f"{root}/progress/{team}-result.json" in keys]
             active = [team for team in batch["teams"] if f"{root}/progress/{team}-started.json" in keys and team not in finished]
-            print(f"Teams finished: {len(finished)}/{len(batch['teams'])}; active: {', '.join(active) or 'waiting'}", flush=True)
+            print(f"[{time.strftime('%H:%M:%S')}] Teams finished: {len(finished)}/{len(batch['teams'])}; active: {', '.join(active) or 'waiting'}", flush=True)
+            for team in active:
+                child = f"scenarios/{scenario}/runs/{batch['runs'][team]}/items/{team}/"
+                child_keys = list_keys(s3, bucket, child)
+                states = [f"{scene['id']}: {scene_status(s3, bucket, child + scene['id'] + '/attempts/attempt-1/', child_keys)}"
+                          for scene in batch["scenes"]]
+                print(f"  {team}: " + " | ".join(states), flush=True)
             time.sleep(POLL_SECONDS)
         else:
             print("Polling time limit reached; batch outcome uncertain. Never restart blindly.")

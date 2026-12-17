@@ -89,7 +89,7 @@ reads and snapshots the exact config versions itself. No rebuild for routine con
 edits once the updated Runtime is deployed. Root-level scenario and reference images
 remain Git-ignored.
 
-Twenty-four offline unit tests include two sports through mocked Runtime/Lambda calls,
+Twenty-eight offline unit tests include two sports through mocked Runtime/Lambda calls,
 cross-sport reference rejection, adding new scenarios/sports without changing code,
 and prompt checksum verification. Real AWS permissions, MCP calls and image quality
 for this version still need live verification.
@@ -259,7 +259,9 @@ paid edits until the one-team and background batch paths have passed cloud tests
 
 ### Claude visual validation — Runtime
 
-After a successful Lambda image edit, Runtime reads the authoritative result.json,
+Runtime first finishes all configured OpenAI edits for the current team (three for
+Spectacular Mark), then reviews each of those images before considering the next team.
+For each review, Runtime reads the authoritative result.json,
 the exact candidate S3 version, the original and all kit reference versions from
 the run manifest. It checks stored SHA-256 checksums and PNG limits before calling
 Claude through Bedrock Converse. No local image analysis, additional Gateway tool
@@ -277,10 +279,27 @@ validation.json beside the original attempt result. A Claude PASS is never human
 approval or proof of production image dimensions.
 
 This milestone performs at most one initial edit and one Claude assessment per
-scene. On FAIL or NEEDS_REVIEW the configured run and any parent batch stop, preserving
-the candidate and findings. Automatic correction/retry is not implemented yet.
+scene. A failed or uncertain generation stops further paid work for the batch. When
+all team images generate successfully, Claude reviews every image of that team, even
+if one fails. Only a team with all PASS verdicts can advance to the next team. Otherwise
+the configured run and any parent batch stop after the team review, preserving
+all candidates and findings. Automatic correction/retry is not implemented yet.
 The client combines generation and validation outcomes, never reporting complete
 success if any review is missing or unsuccessful.
+
+#### Logging and visibility
+
+Runtime emits timestamped JSON events to stdout for CloudWatch: batch start/end,
+team start/end, every image generation start/end, every Claude review start/end,
+durations, outcome, issue count, known token usage and correlation IDs (batch,
+scenario, run, team, scene and attempt). Images, prompts, API keys and raw
+provider error bodies are not logged. Detailed findings stay in S3 validation
+records. Local progress polls durable S3 evidence per active team and scene:
+NOT STARTED, OPENAI GENERATING, GENERATED awaiting team review, CLAUDE REVIEWING,
+or CLAUDE PASS/FAIL/NEEDS_REVIEW. Batch and single-team reports aggregate known
+OpenAI and Bedrock token usage separately and include the number of scenes with
+known usage. No USD pricing estimates yet. No automatic restart on an uncertain
+generation or validation claim.
 
 After updating Runtime and verifying IAM and S3 configuration, test the three
 previously generated Richmond candidates without making new OpenAI edits:
