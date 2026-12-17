@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1] / "config"
 
 class ScenarioConfigTests(unittest.TestCase):
     def test_afl_and_cricket_different_prompts_and_scene_counts(self):
-        afl = load_config(ROOT, "afl", "grand-final-winning-kick")
+        afl = load_config(ROOT, "afl", "spectacular-mark")
         cricket = load_config(ROOT, "cricket", "ashes-winning-six")
         self.assertEqual(len(afl), 3)
         self.assertEqual(len(cricket), 4)
@@ -22,7 +22,7 @@ class ScenarioConfigTests(unittest.TestCase):
         self.assertNotIn("guernsey", prompts(cricket["scene1"]["prompt_layers"])[0])
 
     def test_prompt_order_and_version(self):
-        scene = load_config(ROOT, "afl", "grand-final-winning-kick")["scene1"]
+        scene = load_config(ROOT, "afl", "spectacular-mark")["scene1"]
         layers = scene["prompt_layers"]
         layers["scene"]["generation"] = "Specific scene instruction"
         generation, validation = prompts(layers)
@@ -34,16 +34,16 @@ class ScenarioConfigTests(unittest.TestCase):
         self.assertNotEqual(before, digest(layers))
 
     def manifest(self):
-        config = load_config(ROOT, "afl", "grand-final-winning-kick")
+        config = load_config(ROOT, "afl", "spectacular-mark")
         items = {scene: {"allowed_attempts": ["attempt-1"], "prompt_layers": item["prompt_layers"],
                         "prompt_sha256": digest(item["prompt_layers"])}
                  for scene, item in config.items()}
-        return {"schema_version": 2, "scenario_id": "afl--grand-final-winning-kick",
-                "sport": "afl", "scenario_name": "grand-final-winning-kick",
+        return {"schema_version": 2, "scenario_id": "afl--spectacular-mark",
+                "sport": "afl", "scenario_name": "spectacular-mark",
                 "run_id": "a"*32, "items": {"north_melbourne": items}, "scene_order": list(items)}
 
     def check(self, manifest):
-        return configured_manifest(manifest, "afl--grand-final-winning-kick", "a"*32, "north_melbourne")
+        return configured_manifest(manifest, "afl--spectacular-mark", "a"*32, "north_melbourne")
 
     def test_manifest_order_and_team_identifiers(self):
         self.assertEqual(self.check(self.manifest()), ("afl", ["scene1", "scene2", "scene3"]))
@@ -69,24 +69,24 @@ class ScenarioConfigTests(unittest.TestCase):
             root = Path(tmp) / "config"
             shutil.copytree(ROOT, root)
             # Add a second AFL scenario using the existing AFL sport prompt.
-            mark = {"sport": "afl", "scenario_id": "spectacular-mark", "version": "1",
+            mark = {"sport": "afl", "scenario_id": "training-mark", "version": "1",
                     "generation": "Preserve the airborne marking action.",
                     "validation": "Check the marking action.",
                     "scenes": [{"id": "opening", "filename": "opening.png"},
                                {"id": "catch", "filename": "catch.png", "prompt": {
                                    "version": "1", "generation": "Preserve both hands on the ball.",
                                    "validation": "Check hand placement."}}]}
-            (root / "scenarios/afl/spectacular-mark.json").write_text(json.dumps(mark), encoding="utf-8")
-            scenes = load_config(root, "afl", "spectacular-mark")
+            (root / "scenarios/afl/training-mark.json").write_text(json.dumps(mark), encoding="utf-8")
+            scenes = load_config(root, "afl", "training-mark")
             self.assertEqual(list(scenes), ["opening", "catch"])
             generation, validation = prompts(scenes["catch"]["prompt_layers"])
             self.assertIn("guernsey", generation)
             self.assertIn("airborne marking", generation)
             self.assertIn("both hands", generation)
             self.assertIn("hand placement", validation)
-            self.assertNotIn("winning-kick", generation)
-            self.assertNotEqual(storage_id("afl", "spectacular-mark"),
-                                storage_id("afl", "grand-final-winning-kick"))
+            self.assertNotIn("spectacular marking action", generation)
+            self.assertNotEqual(storage_id("afl", "training-mark"),
+                                storage_id("afl", "spectacular-mark"))
 
             # Add an entirely new sport, with the same scenario and scene IDs.
             (root / "prompts/soccer.json").write_text(json.dumps({
@@ -96,12 +96,12 @@ class ScenarioConfigTests(unittest.TestCase):
             (root / "scenarios/soccer").mkdir()
             soccer = dict(mark, sport="soccer", generation="Preserve the penalty kick.",
                           validation="Check penalty kick.")
-            (root / "scenarios/soccer/spectacular-mark.json").write_text(json.dumps(soccer), encoding="utf-8")
-            other = load_config(root, "soccer", "spectacular-mark")
+            (root / "scenarios/soccer/training-mark.json").write_text(json.dumps(soccer), encoding="utf-8")
+            other = load_config(root, "soccer", "training-mark")
             self.assertIn("soccer kit", prompts(other["opening"]["prompt_layers"])[1])
             self.assertNotIn("guernsey", prompts(other["opening"]["prompt_layers"])[0])
-            self.assertNotEqual(storage_id("afl", "spectacular-mark"),
-                                storage_id("soccer", "spectacular-mark"))
+            self.assertNotEqual(storage_id("afl", "training-mark"),
+                                storage_id("soccer", "training-mark"))
 
     def test_legacy_namespace_is_distinct(self):
         self.assertNotEqual(storage_id("afl", "pilot"), "pilot")

@@ -116,7 +116,7 @@ class ConfiguredFlowTests(unittest.TestCase):
 
     def test_runtime_to_lambda_uses_sport_specific_prompts_and_namespaces(self):
         for sport, scenario, term in (
-            ("afl", "grand-final-winning-kick", "guernsey"),
+            ("afl", "spectacular-mark", "guernsey"),
             ("cricket", "ashes-winning-six", "trousers"),
         ):
             with self.subTest(sport=sport):

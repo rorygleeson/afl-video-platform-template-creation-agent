@@ -1,0 +1,21 @@
+{
+  "sport": "afl",
+  "scenario_id": "spectacular-mark",
+  "version": "1",
+  "generation": "Preserve the original spectacular marking action, football position, all players' poses and all existing occlusions. Only the grey-masked player's guernsey and shorts may change; preserve every other player, including overlapping opponents.",
+  "validation": "Verify the marking action, original football position, all players' poses and existing occlusions. Confirm only the grey-masked player's guernsey and shorts changed to match the target kit.",
+  "scenes": [
+    {
+      "id": "scene1",
+      "filename": "scene1-start-masked.png"
+    },
+    {
+      "id": "scene2",
+      "filename": "scene2-start-masked.png"
+    },
+    {
+      "id": "scene3",
+      "filename": "scene3-start-masked.png"
+    }
+  ]
+}

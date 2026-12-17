@@ -4,8 +4,10 @@ An AI agent designed to automate the creation of team-specific reference image t
 
 ## Multi-sport configuration — next deployment (17 December 2026)
 
-The existing Richmond pilot and all its S3/local outputs remain unchanged. Inspect the
-three existing candidates manually before authorising another paid run. The following
+The original Richmond pilot was for Spectacular Mark. Its three original PNGs now
+live under scenarios/afl/spectacular-mark/input on the laptop; historical candidates
+remain in S3. The developer completed manual inspection and removed legacy local
+pilot and smoke-test folders. Do not recreate those paths for routine generation. The following
 configuration-driven implementation supersedes the hardcoded pilot for new scenarios;
 older milestone instructions below are retained for the verified legacy smoke tests.
 
@@ -16,13 +18,13 @@ config/
   prompts/global.json
   prompts/afl.json
   prompts/cricket.json
-  scenarios/afl/grand-final-winning-kick.json
+  scenarios/afl/spectacular-mark.json
   scenarios/cricket/ashes-winning-six.json
 references/afl/<team>/kit.png
 references/cricket/<team>/kit.png
-scenarios/afl/grand-final-winning-kick/input/scene1-start-masked.png
-scenarios/afl/grand-final-winning-kick/input/scene2-start-masked.png
-scenarios/afl/grand-final-winning-kick/input/scene3-start-masked.png
+scenarios/afl/spectacular-mark/input/scene1-start-masked.png
+scenarios/afl/spectacular-mark/input/scene2-start-masked.png
+scenarios/afl/spectacular-mark/input/scene3-start-masked.png
 scenarios/cricket/ashes-winning-six/input/scene1.png
 ```
 
@@ -46,13 +48,13 @@ selects configuration by sport and scenario ID, and selects the kit by team ID.
 | Change the instructions | Edit only the relevant layer and increment its version; existing runs retain their snapshots |
 
 For a second AFL scenario, create
-`config/scenarios/afl/spectacular-mark.json` (do not change the existing
-grand-final-winning-kick.json):
+`config/scenarios/afl/training-mark.json` (do not change the existing
+spectacular-mark.json):
 
 ```json
 {
   "sport": "afl",
-  "scenario_id": "spectacular-mark",
+  "scenario_id": "training-mark",
   "version": "1",
   "generation": "Preserve the marking action and every other player.",
   "validation": "Check the marking action and all opposition players.",
@@ -70,7 +72,7 @@ grand-final-winning-kick.json):
 The sport and scenario IDs must match their folder/file names; use lower-case
 letters, numbers, hyphens or underscores. The image filenames must match the
 actual PNGs (in this example, two images under
-`scenarios/afl/spectacular-mark/input/`). The scene prompt is optional. Reuse
+`scenarios/afl/training-mark/input/`). The scene prompt is optional. Reuse
 existing AFL team kit references and the global and AFL prompt JSON unchanged.
 For a brand-new sport, copy an existing sport prompt as a starting point and
 replace its generation and validation garment/equipment rules.
@@ -78,7 +80,7 @@ replace its generation and validation garment/equipment rules.
 Before generation, run a no-AWS/no-charge plan:
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --plan
+python -m scripts.generate_scenario --sport afl --scenario training-mark --team richmond --plan
 ```
 
 Only the selected configuration and inputs are loaded. JSON files are local
@@ -138,10 +140,10 @@ python -m unittest discover -s tests
 python -m compileall -q agent tools scripts lambda
 ```
 
-A plan can reuse the current pilot inputs without copying, touching AWS or paying:
+Plan the active Spectacular Mark scenario without touching AWS or paying:
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario grand-final-winning-kick --team richmond --input-dir scenarios/pilot/input --plan
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --plan
 ```
 
 Only after reviewing the existing Richmond candidates and deciding to proceed,
@@ -158,7 +160,7 @@ and discovery probes. No paid image generation occurs during deployment or plann
 When explicitly authorised, replace YOUR_RUNTIME_ARN with the actual Runtime ARN:
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario grand-final-winning-kick --team richmond --input-dir scenarios/pilot/input --runtime-arn YOUR_RUNTIME_ARN
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --runtime-arn YOUR_RUNTIME_ARN
 ```
 
 Select another team with --team; the corresponding kit.png is automatically used.
@@ -705,7 +707,7 @@ This checks the AWS account, existing dedicated S3 bucket, role and secret, asks
 For the first paid smoke test, provide one original PNG and one or more approved Richmond kit reference PNGs (paths below are examples; create or substitute actual files):
 
 ```cmd
-python -m scripts.smoke_test image --original scenarios/pilot/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
+python -m scripts.smoke_test image --original scenarios/afl/spectacular-mark/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
 ```
 
 The client uploads versioned inputs, writes a one-attempt manifest and invokes Lambda directly. On success it downloads the candidate and prints actual dimensions and available usage. A 1024x1536 result is for inspection only, not compatible with the production 1080x1920 requirement. No automatic resize or publication. Do not resubmit a new run on an uncertain outcome until its previous S3 attempt records have been inspected. Model validation, MCP registration and cost aggregation follow later. The current tool contract also includes scenario_id to locate the run safely; Gateway must supply it from the trusted workflow context. The direct Lambda smoke test has passed in AWS; Runtime-to-Gateway discovery has passed; paid MCP tool invocation subsequently passed.
@@ -753,7 +755,7 @@ python -m scripts.deploy runtime
 In the console update the existing afl_template_agent Runtime with the newly uploaded S3 ZIP, retaining its role, environment variables, entry point and Python version. Verify the updated version and DEFAULT endpoint before testing. Use the actual Runtime ARN:
 
 ```cmd
-python -m scripts.smoke_test image --runtime-arn YOUR_RUNTIME_ARN --original scenarios/pilot/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
+python -m scripts.smoke_test image --runtime-arn YOUR_RUNTIME_ARN --original scenarios/afl/spectacular-mark/input/scene1-start-masked.png --reference references/afl/richmond/kit.png
 ```
 
 This route passed the paid end-to-end test on Runtime version 2 (run dd1222dcbdb44fef88c5e8866b1a0f53; 4,371 total tokens). The direct Lambda route remains available without --runtime-arn. No production-compatible dimensions, full three-scene workflow, visual validator or automatic corrections have been proven.
@@ -769,7 +771,7 @@ After updating the existing Runtime ZIP and confirming DEFAULT points to the new
 python -m scripts.generate_team_set --runtime-arn YOUR_RUNTIME_ARN
 ```
 
-Default inputs: scenarios/pilot/input/scene1-start-masked.png through scene3-start-masked.png, references/afl/richmond/kit.png. Explicit confirmation authorises up to three paid image edits. Results download to scenarios/pilot/output/<run-id>/richmond/ with report.json. These are inspection candidates, not production assets. Never repeat an uncertain run blindly.
+Historical default inputs: scenarios/pilot/input/scene1-start-masked.png through scene3-start-masked.png (removed locally; for an explicit legacy test use --input-dir scenarios/afl/spectacular-mark/input), references/afl/richmond/kit.png. Explicit confirmation authorises up to three paid image edits. Results download to scenarios/pilot/output/<run-id>/richmond/ with report.json. These are inspection candidates, not production assets. Never repeat an uncertain run blindly.
 
 Future approved-only export will mirror the verified production repository structure: export/scenarios/afl-grand-final-winning-kick/v1/teams/<team>/scene1-start-masked.png (and scene2/scene3). Human approval and verified 1080x1920 compatibility are required before export; manual CMD robocopy preview (/L) and copy into the production checkout are separate from agent generation. No automatic commit or publication. Production repository is unchanged.
 
