@@ -37,13 +37,16 @@ def layer(value):
 
 def load_config(root, sport, scenario):
     root = Path(root)
+    return load_config_from(lambda path: json.loads((root / path).read_text(encoding="utf-8")), sport, scenario)
+
+
+def load_config_from(read, sport, scenario):
+    """Load the same prompt hierarchy from local files or an S3-backed reader."""
     identifier(sport)
     identifier(scenario)
-    def read(path):
-        return json.loads(path.read_text(encoding="utf-8"))
-    global_prompt = layer(read(root / "prompts/global.json"))
-    sport_prompt = layer(read(root / "prompts" / f"{sport}.json"))
-    config = read(root / "scenarios" / sport / f"{scenario}.json")
+    global_prompt = layer(read("prompts/global.json"))
+    sport_prompt = layer(read(f"prompts/{sport}.json"))
+    config = read(f"scenarios/{sport}/{scenario}.json")
     if config["sport"] != sport or config["scenario_id"] != scenario:
         raise ValueError("Scenario identity mismatch")
     scenario_prompt = layer(config)

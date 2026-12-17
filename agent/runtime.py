@@ -7,6 +7,7 @@ from tools.s3_storage import Storage
 from tools.scenario_config import configured_manifest
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
+from agent.preparation import prepare
 from tools.gateway_client import GatewayClient
 
 app = BedrockAgentCoreApp()
@@ -21,6 +22,21 @@ def invoke(payload):
     if operation == "discover":
         client = GatewayClient(os.environ["GATEWAY_URL"], os.environ["WORKSPACE_REGION"])
         return {"status": "SUCCESS", "operation": operation, **client.discover()}
+    if operation in ("prepare_configured_set", "check_configured_set"):
+        region = os.environ["WORKSPACE_REGION"]
+        try:
+            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+            bucket = f"afl-template-agent-{account}-{region}"
+            s3 = boto3.client("s3", region_name=region)
+            return prepare(s3, Storage(s3, bucket), bucket, payload,
+                           persist=operation == "prepare_configured_set")
+        except Exception as exc:
+            # Return safe diagnostics without upstream bodies or credentials.
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code:
+                reason = f"{reason}: {code}"
+            return {"status": "REJECTED", "reason": reason}
     if operation == "generate_configured_set":
         run = payload.get("run_id")
         scenario = payload.get("scenario_id")
@@ -106,7 +122,7 @@ def invoke(payload):
                     "run_id": run, "error_type": type(exc).__name__}
         return {"status": "MCP_ERROR" if result.get("isError") else "MCP_RETURNED",
                 "operation": operation, "run_id": run, "mcp_result": result}
-    return {"status": "REJECTED", "reason": "Use health, claude, discover, image_smoke, generate_team_set or generate_configured_set"}
+    return {"status": "REJECTED", "reason": "Use health, claude, discover, image_smoke, generate_team_set, prepare_configured_set, check_configured_set or generate_configured_set"}
 
 if __name__ == "__main__":
     app.run()

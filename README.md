@@ -36,8 +36,8 @@ under config/ so it can be versioned without committing image assets.
 
 ### Adding a team, scenario or sport
 
-There is **no central list** of sports, scenarios or teams to maintain. The launcher
-selects configuration by sport and scenario ID, and selects the kit by team ID.
+There is **no central list** of sports, scenarios or teams to maintain. Runtime
+loads configuration from S3 by sport and scenario ID and selects the kit by team ID.
 
 | What is new? | What do I add or change? |
 |---|---|
@@ -77,19 +77,19 @@ existing AFL team kit references and the global and AFL prompt JSON unchanged.
 For a brand-new sport, copy an existing sport prompt as a starting point and
 replace its generation and validation garment/equipment rules.
 
-Before generation, run a no-AWS/no-charge plan:
+After uploading the config and scene images, ask the deployed Runtime for a read-only plan (no paid model calls):
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario training-mark --team richmond --plan
+python -m scripts.generate_scenario --sport afl --scenario training-mark --team richmond --runtime-arn YOUR_RUNTIME_ARN --plan
 ```
 
-Only the selected configuration and inputs are loaded. JSON files are local
-authoring files; the script snapshots them into S3 automatically when a run is
-confirmed. Do not manually upload the prompt files or rebuild AWS packages for
-routine config edits. New config JSON can be committed to Git (no secrets or private
-assets); root-level scenarios/ and references/ remain ignored.
+Only the selected configuration and inputs are loaded. Author JSON in Git, then
+sync config/prompts and config/scenarios to S3 after changes (commands below). Runtime
+reads and snapshots the exact config versions itself. No rebuild for routine config
+edits once the updated Runtime is deployed. Root-level scenario and reference images
+remain Git-ignored.
 
-Thirteen offline unit tests include two sports through mocked Runtime/Lambda calls,
+Fifteen offline unit tests include two sports through mocked Runtime/Lambda calls,
 cross-sport reference rejection, adding new scenarios/sports without changing code,
 and prompt checksum verification. Real AWS permissions, MCP calls and image quality
 for this version still need live verification.
@@ -104,9 +104,10 @@ after the new Lambda and Runtime have been deployed. Do not override global
 preservation rules. Validation instructions are captured but Claude visual validation
 and correction are still **not implemented**.
 
-The launcher validates configuration and snapshots all prompt layers with SHA-256
-per scene into an S3 run manifest. Runtime reads the manifest, validates its scope,
-and calls the existing Gateway MCP tool sequentially. Lambda constructs the editing
+Runtime reads the selected S3 config and masters, validates them and snapshots all
+prompt layers with SHA-256 per scene into an S3 run manifest. The laptop sends the
+selection and receives the scope and run ID. After explicit confirmation, it invokes
+Runtime again; Runtime reads the manifest and calls Gateway MCP sequentially. Lambda constructs the editing
 prompt from the verified snapshot; it rejects arbitrary additional editing instructions
 for configured runs. A no-image compatibility probe prevents the new Runtime from
 submitting a paid request to the old Lambda. Existing pilot/smoke operations still
@@ -117,14 +118,18 @@ MCP schema and minimise IAM changes:
 
 ```text
 references/<sport>/<team>/kit.png
+scenarios/_config/input/prompts/<sport>.json
+scenarios/_config/input/prompts/global.json
+scenarios/_config/input/scenarios/<sport>/<scenario>.json
 scenarios/<sport>--<scenario>/input/master/<scene-filename>.png
 scenarios/<sport>--<scenario>/runs/<run-id>/manifest.json
 scenarios/<sport>--<scenario>/runs/<run-id>/items/<team>/<scene>/attempts/attempt-1/
 ```
 
 No new S3 bucket, Gateway, target schema or role is required. Check the existing
-Runtime role can read scenario manifests and Lambda role can read the relevant
-references and scenario inputs. If the policies currently restrict references to
+Runtime role can read configurations at scenarios/_config/input/*, master references
+and scenario inputs and can create manifests under scenarios/*/runs/*/manifest.json.
+Lambda must be able to read versioned references and scenario inputs. If the policies currently restrict references to
 references/afl/*, add **only** the new sport prefix (e.g. references/cricket/*) to the
 applicable read permissions when onboarding cricket; review the laptop user's access
 as well. Do not grant write access to approved or production assets. No IAM policy
@@ -132,9 +137,10 @@ has been changed as part of this source update.
 
 ### Permanent S3 master assets
 
-Upload each team's kit once and each scenario's original PNGs once. The configured
-launcher reads existing master objects and pins the S3 VersionId and SHA-256 from the
-same GET response. It uploads only the run manifest, not duplicate inputs or kits.
+Upload each team's kit once and each scenario's original PNGs once. AgentCore Runtime
+reads existing master objects and pins the S3 VersionId and SHA-256 from the same GET
+response. Runtime writes the run manifest, not duplicate input or kit images.
+The laptop never downloads master images to build manifests.
 Lambda verifies the exact version and checksum before sending images to OpenAI.
 Any master replacement is a new S3 version; older runs retain their exact references.
 Do not delete prior versions. Legacy smoke tests still use their original upload behavior.
@@ -147,18 +153,25 @@ aws s3 sync references/afl s3://afl-template-agent-134387458447-us-east-1/refere
 aws s3 sync scenarios/afl/spectacular-mark/input s3://afl-template-agent-134387458447-us-east-1/scenarios/afl--spectacular-mark/input/master/ --region us-east-1
 ```
 
-To verify the selected inputs and kit exist, have real PNG signatures and are
-versioned (read-only AWS calls, no image generation):
+Sync the non-secret Git-authored configuration to S3 now, and after each config change:
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --check-assets
+aws s3 sync config/prompts s3://afl-template-agent-134387458447-us-east-1/scenarios/_config/input/prompts/ --region us-east-1
+aws s3 sync config/scenarios s3://afl-template-agent-134387458447-us-east-1/scenarios/_config/input/scenarios/ --region us-east-1
 ```
 
-`--plan` remains offline: it shows expected S3 keys without validating availability.
-The configured launcher no longer takes local image override flags; upload a new
-master version explicitly when changing a kit or original. No cloud code redeploy
-is needed for this launcher-only change; the previously introduced configured
-Runtime and Lambda update still must be deployed before real generation.
+After deploying Runtime, verify the selected configuration, inputs and kit exist,
+have PNG signatures where required, and are versioned. Runtime does all these
+reads (no model calls or writes):
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --runtime-arn YOUR_RUNTIME_ARN --check-assets
+```
+
+`--plan` and `--check-assets` are aliases for the Runtime read-only check. They require
+a deployed Runtime ARN and AWS connectivity. Routine master/config edits require S3
+sync, not deployment; the new Runtime and the previously updated Lambda must still
+be deployed once. Cloud checks have not been exercised against live IAM yet.
 
 ### Deployment and safe local planning
 
@@ -170,10 +183,10 @@ python -m unittest discover -s tests
 python -m compileall -q agent tools scripts lambda
 ```
 
-Plan the active Spectacular Mark scenario without touching AWS or paying:
+After deploying Runtime and syncing configuration to S3, plan the active scenario without model charges:
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --plan
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --runtime-arn YOUR_RUNTIME_ARN --plan
 ```
 
 Only after reviewing the existing Richmond candidates and deciding to proceed,
@@ -194,7 +207,7 @@ python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --te
 ```
 
 Select another team with --team; the corresponding kit.png is automatically used.
-The launcher defaults to all scenes in the configuration, allows repeated --scene
+Runtime defaults to all scenes in the configuration, allows repeated --scene
 arguments to select a subset, and downloads candidates into
 scenarios/<sport>/<scenario>/output/<run-id>/<team> with report.json. It confirms
 paid edit count, displays read-only S3 progress and stops on the first failed or

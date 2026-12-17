@@ -1,5 +1,6 @@
 """Test the same Runtime/Lambda path offline with fake AWS and image adapters."""
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.scenario_config import digest, load_config, storage_id
+from tools.master_assets import PNG_SIGNATURE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,6 +73,10 @@ class ConfiguredFlowTests(unittest.TestCase):
                 return types.SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})
             if name == "secretsmanager":
                 return types.SimpleNamespace(get_secret_value=lambda **kwargs: {"SecretString": '{"OPENAI_API_KEY":"fake"}'})
+            if name == "s3":
+                def get_object(**kwargs):
+                    return {"VersionId": "test-version", "Body": io.BytesIO(self.objects[kwargs["Key"]])}
+                return types.SimpleNamespace(get_object=get_object)
             return object()
 
         modules = {
@@ -134,6 +140,45 @@ class ConfiguredFlowTests(unittest.TestCase):
                     self.assertNotIn("guernsey", self.edits[0][2])
                 self.gateway_calls.clear()
                 self.edits.clear()
+
+    def test_runtime_checks_then_creates_manifest_from_s3_without_laptop_assets(self):
+        config_root = ROOT / "config"
+        for relative in ("prompts/global.json", "prompts/afl.json", "scenarios/afl/spectacular-mark.json"):
+            self.objects["scenarios/_config/input/" + relative] = (config_root / relative).read_bytes()
+        self.objects["references/afl/example_team/kit.png"] = PNG_SIGNATURE + b"kit"
+        for scene in ("scene1", "scene2", "scene3"):
+            self.objects[f"scenarios/afl--spectacular-mark/input/master/{scene}-start-masked.png"] = PNG_SIGNATURE + scene.encode()
+        selection = {"sport": "afl", "scenario": "spectacular-mark", "team_id": self.team}
+        before = set(self.objects)
+        check = self.runtime.invoke(dict(selection, operation="check_configured_set"))
+        self.assertEqual(check["status"], "CHECKED")
+        self.assertEqual(set(self.objects), before)
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.gateway_calls, [])
+        planned = self.runtime.invoke(dict(selection, operation="prepare_configured_set"))
+        self.assertEqual(planned["status"], "READY")
+        self.assertEqual(planned["max_paid_edits"], 3)
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.gateway_calls, [])
+        run = planned["run_id"]
+        scenario = planned["scenario_id"]
+        manifest = self.objects[f"scenarios/{scenario}/runs/{run}/manifest.json"]
+        self.assertEqual(manifest["prepared_by"], "agentcore-runtime")
+        self.assertEqual(len(manifest["config_versions"]), 3)
+        self.assertEqual(manifest["items"][self.team]["scene1"]["references"][0]["key"],
+                         "references/afl/example_team/kit.png")
+        result = self.runtime.invoke({"operation": "generate_configured_set", "scenario_id": scenario,
+                                      "team_id": self.team, "run_id": run})
+        self.assertEqual(result["status"], "SUCCESS")
+        self.assertEqual(len(self.edits), 3)
+
+    def test_runtime_missing_config_rejects_before_paid_calls(self):
+        result = self.runtime.invoke({"operation": "prepare_configured_set", "sport": "afl",
+                                      "scenario": "spectacular-mark", "team_id": self.team})
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(self.gateway_calls, [])
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.objects, {})
 
     def test_mismatched_sport_reference_fails_before_paid_edit(self):
         self.setup_run("cricket", "ashes-winning-six")

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import uuid
 import threading
@@ -11,8 +12,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from tools.scenario_config import load_config, storage_id, identifier, digest, MAX_SCENES
-from tools.master_assets import master_keys, pin_png
+from tools.scenario_config import storage_id, identifier, MAX_SCENES
 
 
 def monitor_progress(session, bucket, root, stop, team, scenes):
@@ -45,73 +45,75 @@ def monitor_progress(session, bucket, root, stop, team, scenes):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--runtime-arn")
+    p.add_argument("--runtime-arn", required=True)
     p.add_argument("--region", default="us-east-1")
     p.add_argument("--sport", required=True)
     p.add_argument("--scenario", required=True)
     p.add_argument("--team", required=True)
     p.add_argument("--scene", action="append", help="Select scene(s); repeat for a batch")
-    p.add_argument("--config-dir", type=Path, default=Path("config"))
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--plan", action="store_true", help="Show configuration and expected S3 keys with no AWS calls")
-    mode.add_argument("--check-assets", action="store_true", help="Read and verify S3 master versions; no image edits")
+    p.add_argument("--plan", "--check-assets", dest="check_assets", action="store_true",
+                   help="Ask Runtime to check S3 configuration and master assets; no writes or model calls")
     args = p.parse_args()
     try:
         team = identifier(args.team)
         scenario = storage_id(args.sport, args.scenario)
-        config = load_config(args.config_dir, args.sport, args.scenario)
-        scenes = args.scene or list(config)
-        if len(set(scenes)) != len(scenes) or not 1 <= len(scenes) <= MAX_SCENES or not set(scenes) <= set(config):
-            raise ValueError(f"Select 1 to {MAX_SCENES} distinct configured scenes")
-    except (ValueError, KeyError, OSError, TypeError) as exc:
+    except ValueError as exc:
         p.error(str(exc))
     scenario_dir = Path("scenarios") / args.sport / args.scenario
-    kit_key, original_keys = master_keys(args.sport, scenario, team, config, scenes)
-    print(f"Sport {args.sport}; scenario {args.scenario}; team {team}; scenes {', '.join(scenes)}")
-    print(f"Up to {len(scenes)} paid edits; master kit {kit_key}")
-    for key in original_keys.values():
-        print(f"Master scene: {key}")
-    if args.plan:
-        print("Plan only. S3 availability not checked. No AWS calls or paid edits.")
-        return
-    if not args.runtime_arn and not args.check_assets:
-        p.error("--runtime-arn is required for generation")
     session = boto3.Session(region_name=args.region)
     account = session.client("sts").get_caller_identity()["Account"]
     prefix = f"arn:aws:bedrock-agentcore:{args.region}:{account}:runtime/afl_template_agent-"
-    if args.runtime_arn and not args.runtime_arn.startswith(prefix):
-        p.error("Runtime ARN must identify this account's AFL template agent")
+    if not args.runtime_arn.startswith(prefix):
+        p.error("Runtime ARN must identify this account's template agent")
     bucket = f"afl-template-agent-{account}-{args.region}"
-    s3 = session.client("s3")
+    client = session.client("bedrock-agentcore", config=Config(
+        read_timeout=330 * MAX_SCENES + 120, retries={"total_max_attempts": 1}))
+    def invoke(payload):
+        response = client.invoke_agent_runtime(agentRuntimeArn=args.runtime_arn,
+            runtimeSessionId=str(uuid.uuid4()), qualifier="DEFAULT",
+            contentType="application/json", accept="application/json",
+            payload=json.dumps(payload).encode())
+        with response["response"] as stream:
+            return json.load(stream)
+    check_only = args.check_assets
+    selection = {"operation": "check_configured_set" if check_only else "prepare_configured_set",
+                 "sport": args.sport, "scenario": args.scenario, "team_id": team}
+    if args.scene:
+        selection["scenes"] = args.scene
+    print("AgentCore Runtime is checking S3 configuration and master images.", flush=True)
     try:
-        kit = pin_png(s3, bucket, kit_key)
-        originals = {scene: pin_png(s3, bucket, key) for scene, key in original_keys.items()}
-    except (ValueError, ClientError) as exc:
-        p.error(f"Master asset check failed: {exc}")
-    for asset in [kit, *originals.values()]:
-        print(f"Verified: {asset['key']} (version {asset['version_id']})")
-    if args.check_assets:
-        print("Master assets verified. No generation or writes performed.")
+        prepared = invoke(selection)
+    except Exception as exc:
+        p.error(f"Runtime preparation unavailable: {type(exc).__name__}. No generation was requested.")
+    if prepared.get("status") != ("CHECKED" if check_only else "READY"):
+        p.error(f"Runtime did not prepare the run: {prepared}")
+    if (prepared.get("sport") != args.sport or prepared.get("scenario_id") != scenario
+            or prepared.get("team_id") != team):
+        p.error("Runtime returned mismatched selection")
+    metadata = {item["id"]: item for item in prepared["scenes"]}
+    scenes = list(metadata)
+    if not 1 <= len(scenes) <= MAX_SCENES or prepared.get("max_paid_edits") != len(scenes):
+        p.error("Runtime returned invalid generation scope")
+    for scene, item in metadata.items():
+        identifier(scene)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.png", item["filename"], re.I):
+            p.error("Runtime returned invalid filename")
+    for asset in prepared["master_assets"]:
+        print(f"Verified by Runtime: {asset['key']} (version {asset['version_id']})")
+    if check_only:
+        print("All selected assets verified by AgentCore Runtime. No writes or generation.")
         return
-    run = uuid.uuid4().hex
+    run = prepared.get("run_id")
+    if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
+        p.error("Invalid run ID returned by Runtime")
     root = f"scenarios/{scenario}/runs/{run}"
-    print(f"Account {account}; up to {len(scenes)} paid edits; run {run}")
+    print(f"Account {account}; {args.sport}/{args.scenario}/{team}; up to {len(scenes)} paid edits; run {run}")
     if input("Proceed? [y/N]: ").strip().lower() != "y":
+        print("Cancelled. Prepared manifest remains; no image generation requested.")
         return
-    items = {s: {"original": pointer,
-                 "references": [kit], "allowed_attempts": ["attempt-1"],
-                 "prompt_layers": config[s]["prompt_layers"],
-                 "prompt_sha256": digest(config[s]["prompt_layers"])}
-             for s, pointer in originals.items()}
-    manifest = {"schema_version": 2, "scenario_id": scenario, "scenario_name": args.scenario,
-                "sport": args.sport, "run_id": run, "scene_order": scenes, "items": {team: items}}
-    s3.put_object(Bucket=bucket, Key=root + "/manifest.json",
-                  Body=json.dumps(manifest).encode(), ContentType="application/json",
-                  IfNoneMatch="*")
+    s3 = session.client("s3")
     print("Invoking AgentCore Runtime via AWS API. Runtime calls Gateway MCP sequentially.")
     print("Do not retry an uncertain run.")
-    client = session.client("bedrock-agentcore", config=Config(
-        read_timeout=330 * len(scenes) + 120, retries={"total_max_attempts": 1}))
     stop = threading.Event()
     monitor = threading.Thread(target=monitor_progress, args=(session, bucket, root, stop, team, scenes), daemon=True)
     monitor.start()
@@ -148,11 +150,11 @@ def main():
             for k in totals:
                 totals[k] += usage[k]
         if result.get("status") == "SUCCESS":
-            path = output / config[scene]["filename"]
+            path = output / metadata[scene]["filename"]
             try:
                 if (result.get("candidate_key") != base + "/candidate.png"
                         or not result.get("version_id")
-                        or result.get("prompt_sha256") != items[scene]["prompt_sha256"]):
+                        or result.get("prompt_sha256") != metadata[scene]["prompt_sha256"]):
                     raise ValueError("Candidate metadata mismatch")
                 s3.download_file(bucket, result["candidate_key"], str(path),
                                  ExtraArgs={"VersionId": result["version_id"]})
@@ -165,7 +167,7 @@ def main():
     complete = all(results[s].get("status") == "SUCCESS" and
                    not results[s].get("download_error") for s in scenes)
     report = {"run_id": run, "sport": args.sport, "scenario": args.scenario, "team": team,
-              "prompt_sha256": {s: items[s]["prompt_sha256"] for s in scenes}, "status": "SUCCESS" if complete else "INCOMPLETE",
+              "prompt_sha256": {s: metadata[s]["prompt_sha256"] for s in scenes}, "status": "SUCCESS" if complete else "INCOMPLETE",
               "results": results, "known_usage_totals": totals,
               "scenes_with_known_usage": known, "production_approved": False}
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
