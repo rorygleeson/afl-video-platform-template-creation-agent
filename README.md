@@ -102,7 +102,7 @@ prompt object. A scenario defines ordered scene IDs and PNG filenames. Edit/add 
 files to add sports, scenes or prompts; no code rebuild is needed for those changes
 after the new Lambda and Runtime have been deployed. Do not override global
 preservation rules. Validation instructions drive Claude visual assessment inside Runtime.
-The validator is implemented in source; live cloud verification and automatic correction are pending.
+The validator and bounded targeted correction are implemented in source; live cloud verification is pending.
 
 Runtime reads the selected S3 config and masters, validates them and snapshots all
 prompt layers with SHA-256 per scene into an S3 run manifest. The laptop sends the
@@ -213,7 +213,7 @@ scenarios/<sport>/<scenario>/output/<run-id>/<team> with report.json. It confirm
 paid edit count, displays read-only S3 progress and stops on the first failed or
 uncertain attempt. One team and at most four scenes per invocation are intentionally
 supported in this bounded synchronous iteration; larger scenarios may be divided into
-explicit scene batches. All-team background scheduling is implemented in source (see below). Claude validation is implemented in source; automatic correction, automatic resume, production dimensions and approved export remain future work. Do not blindly repeat uncertain runs.
+explicit scene batches. All-team background scheduling is implemented in source (see below). Claude validation and bounded targeted correction are implemented in source; automatic resume, production dimensions and approved export remain future work. Do not blindly repeat uncertain runs.
 
 ### All-team generation — cloud background batch
 
@@ -226,7 +226,7 @@ The user confirms the entire batch once, and the client invokes one background
 start operation. Runtime conditionally claims the batch and uses AgentCore SDK
 async task tracking while a single sequential worker invokes the Gateway MCP tool
 for each scene. S3 receives per-team start and result checkpoints plus the terminal
-batch result. No paid automatic retry, no concurrency and no automatic resume.
+batch result. No blind paid retries, no concurrency and no automatic resume. Only a definite visual FAIL can trigger a new correction attempt.
 The first unsuccessful or uncertain child stops the remaining work. The laptop
 polls only S3 and downloads candidate files and report into one batch folder:
 
@@ -242,7 +242,7 @@ python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --al
 ```
 
 Only when ready for paid generation, omit --plan. A batch has a limit of 60 initial
-edits and at most four scenes per team; larger scenarios require explicit smaller
+edits (180 including corrections) and at most four scenes per team; larger scenarios require explicit smaller
 scene batches. To reattach to an already-started batch without reissuing generation:
 
 ```cmd
@@ -254,8 +254,7 @@ a start result is uncertain, inspect its S3 records before proceeding; a batch w
 a start record cannot be automatically restarted. Verify the Runtime session maximum
 lifetime and scoped S3 ListBucket/GetObject/PutObject permissions at deployment.
 The SDK background task lifecycle is described in [AWS Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html).
-Real AWS integration and Claude validation testing are still pending; do not authorise 54
-paid edits until the one-team and background batch paths have passed cloud tests.
+Real AWS integration, Claude validation and correction testing are still pending; do not authorise the full AFL batch (54 initial edits, 162 maximum edits and up to 162 Claude reviews) until the one-team and background batch paths have passed cloud tests.
 
 ### Claude visual validation — Runtime
 
@@ -278,14 +277,27 @@ automatic duplicate Claude submissions; the result is independently saved as
 validation.json beside the original attempt result. A Claude PASS is never human
 approval or proof of production image dimensions.
 
-This milestone performs at most one initial edit and one Claude assessment per
-scene. A failed or uncertain generation stops further paid work for the batch. When
-all team images generate successfully, Claude reviews every image of that team, even
-if one fails. Only a team with all PASS verdicts can advance to the next team. Otherwise
-the configured run and any parent batch stop after the team review, preserving
-all candidates and findings. Automatic correction/retry is not implemented yet.
-The client combines generation and validation outcomes, never reporting complete
-success if any review is missing or unsuccessful.
+New manifests authorise a maximum of three paid edits and three Claude reviews per
+scene (one initial edit and up to two targeted corrections). Existing one-attempt
+manifests keep their original allowance. After all initial edits are generated and
+reviewed, Runtime corrects only scenes with a definite FAIL, then reviews each
+new candidate. Passing scenes are not edited again. The Lambda independently
+checks the prior attempt's saved FAIL, candidate version/hash and prompt fingerprint
+before authorising a correction. It reads the exact original and kit versions again,
+adding Claude's findings beneath the unchanged original prompt constraints. Caller
+supplied correction instructions are not accepted for configured runs. Every attempt
+has its own immutable S3 request, result, candidate and validation records.
+
+An uncertain or failed generation stops the team/batch immediately. A NEEDS_REVIEW
+verdict stops further correction spending; an exhausted FAIL also blocks the next
+team. Only a team with all PASS verdicts advances. The local report selects the latest
+attempt for each scene, includes all attempt histories and sums known usage from every
+attempt, not just passing candidates. The progress display identifies the attempt
+number and Claude/OpenAI phase. The one-team maximum is nine edits and nine reviews;
+the full AFL maximum is 162 each. These are upper bounds, not expected usage.
+Do not resume or resubmit uncertain runs. The single-team client's extended timeout
+does not override AWS invocation/session limits; live timeout and batch lifecycle
+behaviour must be tested before the full rollout.
 
 #### Logging and visibility
 

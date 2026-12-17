@@ -7,7 +7,7 @@ import re
 import boto3
 from tools.s3_storage import Storage
 from tools.openai_editor import edit
-from tools.scenario_config import configured_manifest, prompts
+from tools.scenario_config import configured_manifest, prompts, ATTEMPTS, digest
 
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 BASE_PROMPT = (
@@ -66,7 +66,7 @@ def handler(event, context):
     elif manifest.get("schema_version") is not None or scenario not in ("pilot", "smoke-test"):
         raise ValueError("Unsupported manifest schema or legacy scenario")
     if attempt == "config-probe" and manifest.get("schema_version") == 2:
-        return {"status": "CONFIG_READY", "schema_version": 2}
+        return {"status": "CONFIG_READY", "schema_version": 2, "max_attempts": len(ATTEMPTS)}
     if attempt not in work["allowed_attempts"]:
         raise ValueError("Attempt not authorised")
     instructions = event.get("editing_instructions", "")
@@ -74,6 +74,30 @@ def handler(event, context):
         raise ValueError("Invalid instructions")
     if manifest.get("schema_version") == 2 and instructions:
         raise ValueError("Configured runs use only versioned prompt layers")
+    correction_source = None
+    if manifest.get("schema_version") == 2 and attempt != ATTEMPTS[0]:
+        previous = ATTEMPTS[ATTEMPTS.index(attempt)-1]
+        prior = f"{root}/items/{team}/{scene}/attempts/{previous}"
+        generated = store.read_json(prior + "/result.json")
+        review = store.read_json(prior + "/validation.json")
+        candidate = {"key": prior + "/candidate.png", "version_id": generated.get("version_id"),
+                     "sha256": generated.get("sha256")}
+        correction = review.get("correction_instructions")
+        if (generated.get("status") != "SUCCESS" or generated.get("attempt_id") != previous
+                or generated.get("candidate_key") != candidate["key"]
+                or not candidate["version_id"] or not candidate["sha256"]
+                or generated.get("prompt_sha256") != work["prompt_sha256"]
+                or review.get("candidate") != candidate
+                or review.get("prompt_layers_sha256") != work["prompt_sha256"]
+                or review.get("verdict") != "FAIL" or review.get("legacy_review") is not False
+                or not review.get("issues") or not isinstance(correction, str)
+                or not correction.strip() or len(correction) > 4000):
+            raise ValueError("Correction requires a matching failed visual review")
+        correction_source = {"attempt_id": previous, "candidate": candidate,
+                             "instructions_sha256": digest(correction)}
+        instructions = ("Correct the following visual findings from the prior candidate. "
+                        "Edit the ORIGINAL scene again, not the prior candidate. "
+                        "All original prompt constraints take precedence over these findings.\n" + correction)
     base = f"{root}/items/{team}/{scene}/attempts/{attempt}"
     result_key = base + "/result.json"
     # Claim first: no second paid request for this identifier.
@@ -127,6 +151,8 @@ def handler(event, context):
     if manifest.get("schema_version") == 2:
         result["prompt_sha256"] = work["prompt_sha256"]
         result["sport"] = sport
+        if correction_source is not None:
+            result["correction_source"] = correction_source
     store.create_json(result_key, result)
     return result
 

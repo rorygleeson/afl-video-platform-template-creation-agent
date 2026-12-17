@@ -4,8 +4,8 @@ import json
 import re
 import time
 from botocore.exceptions import ClientError
-from tools.scenario_config import identifier
-from scripts.review_results import attach_review, scene_status, usage_summary
+from tools.scenario_config import identifier, ATTEMPTS
+from scripts.review_results import collect_scene, latest_scene_status, usage_summary
 
 POLL_SECONDS = 10
 MAX_POLL_SECONDS = 8 * 3600
@@ -26,7 +26,8 @@ def validate_response(batch, scenario, sport, expected=None):
     scenes = batch["scenes"]
     if (batch["scenario_id"] != scenario or batch["sport"] != sport or not teams
             or len(set(teams)) != len(teams) or not scenes
-            or batch["max_paid_edits"] != len(teams)*len(scenes)
+            or batch["initial_edits"] != len(teams)*len(scenes)
+            or batch["max_paid_edits"] != batch["initial_edits"]*len(ATTEMPTS)
             or (expected is not None and len(teams) != expected)):
         raise ValueError("Runtime returned invalid batch scope")
     for team in teams:
@@ -47,17 +48,11 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
             raise ValueError("Invalid child run ID")
         for scene in batch["scenes"]:
             sid = scene["id"]
-            base = f"scenarios/{scenario}/runs/{run}/items/{team}/{sid}/attempts/attempt-1"
-            try:
-                result = read_json(s3, bucket, base + "/result.json")
-            except ClientError as exc:
-                all_results[f"{team}/{sid}"] = {"status": "NO_READABLE_RESULT",
-                                              "code": exc.response["Error"]["Code"]}
-                continue
+            prefix = f"scenarios/{scenario}/runs/{run}/items/{team}/{sid}/attempts/"
+            result, base = collect_scene(s3, bucket, prefix, scene["prompt_sha256"])
             all_results[f"{team}/{sid}"] = result
             if result.get("status") != "SUCCESS":
                 continue
-            attach_review(s3, bucket, base, result, scene["prompt_sha256"])
             try:
                 if (result.get("candidate_key") != base + "/candidate.png"
                         or not result.get("version_id")
@@ -73,7 +68,7 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
                 print(f"Candidate: {path}")
             except Exception as exc:
                 result["download_error"] = type(exc).__name__
-    complete = len(all_results) == batch["max_paid_edits"] and all(
+    complete = len(all_results) == batch["initial_edits"] and all(
         result.get("status") == "SUCCESS" and not result.get("download_error")
         and result.get("validation", {}).get("verdict") == "PASS"
         for result in all_results.values())
@@ -100,7 +95,7 @@ def monitor(s3, bucket, scenario, scenario_dir, batch):
             for team in active:
                 child = f"scenarios/{scenario}/runs/{batch['runs'][team]}/items/{team}/"
                 child_keys = list_keys(s3, bucket, child)
-                states = [f"{scene['id']}: {scene_status(s3, bucket, child + scene['id'] + '/attempts/attempt-1/', child_keys)}"
+                states = [f"{scene['id']}: {latest_scene_status(s3, bucket, child + scene['id'] + '/attempts/', child_keys)}"
                           for scene in batch["scenes"]]
                 print(f"  {team}: " + " | ".join(states), flush=True)
             time.sleep(POLL_SECONDS)
@@ -135,7 +130,7 @@ def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
         raise ValueError(f"Runtime rejected batch: {batch}")
     validate_response(batch, scenario, args.sport, args.expected_teams)
     print(f"Teams: {', '.join(batch['teams'])}")
-    print(f"{len(batch['teams'])} teams × {len(batch['scenes'])} scenes = {batch['max_paid_edits']} maximum paid edits.")
+    print(f"{len(batch['teams'])} teams × {len(batch['scenes'])} scenes = {batch['initial_edits']} initial edits; maximum {batch['max_paid_edits']} paid edits including corrections.")
     print(f"Up to {batch['max_paid_edits']} additional paid Claude reviews.")
     if args.check_assets:
         print("Runtime check complete. No writes or generation.")

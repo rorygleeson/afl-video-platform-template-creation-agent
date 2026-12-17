@@ -12,8 +12,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from tools.scenario_config import storage_id, identifier, MAX_SCENES
-from scripts.review_results import attach_review, scene_status, usage_summary
+from tools.scenario_config import storage_id, identifier, MAX_SCENES, ATTEMPTS
+from scripts.review_results import collect_scene, latest_scene_status, usage_summary
 
 
 def monitor_progress(session, bucket, root, stop, team, scenes):
@@ -25,10 +25,10 @@ def monitor_progress(session, bucket, root, stop, team, scenes):
         try:
             states = []
             for scene in scenes:
-                base = f"{root}/items/{team}/{scene}/attempts/attempt-1/"
+                base = f"{root}/items/{team}/{scene}/attempts/"
                 keys = {o["Key"] for o in s3.list_objects_v2(
                     Bucket=bucket, Prefix=base).get("Contents", [])}
-                status = scene_status(s3, bucket, base, keys)
+                status = latest_scene_status(s3, bucket, base, keys)
                 states.append(f"{scene}: {status}")
             print(f"[{int(time.monotonic()-started)}s] " + " | ".join(states), flush=True)
         except Exception as exc:
@@ -68,7 +68,7 @@ def main():
         p.error("Runtime ARN must identify this account's template agent")
     bucket = f"afl-template-agent-{account}-{args.region}"
     client = session.client("bedrock-agentcore", config=Config(
-        read_timeout=(330 + 180) * MAX_SCENES + 120, retries={"total_max_attempts": 1}))
+        read_timeout=(330 + 180) * MAX_SCENES * len(ATTEMPTS) + 120, retries={"total_max_attempts": 1}))
     def invoke(payload):
         response = client.invoke_agent_runtime(agentRuntimeArn=args.runtime_arn,
             runtimeSessionId=str(uuid.uuid4()), qualifier="DEFAULT",
@@ -100,7 +100,7 @@ def main():
         p.error("Runtime returned mismatched selection")
     metadata = {item["id"]: item for item in prepared["scenes"]}
     scenes = list(metadata)
-    if not 1 <= len(scenes) <= MAX_SCENES or prepared.get("max_paid_edits") != len(scenes):
+    if not 1 <= len(scenes) <= MAX_SCENES or prepared.get("initial_edits") != len(scenes) or prepared.get("max_paid_edits") != len(scenes)*len(ATTEMPTS):
         p.error("Runtime returned invalid generation scope")
     for scene, item in metadata.items():
         identifier(scene)
@@ -115,8 +115,8 @@ def main():
     if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
         p.error("Invalid run ID returned by Runtime")
     root = f"scenarios/{scenario}/runs/{run}"
-    print(f"Account {account}; {args.sport}/{args.scenario}/{team}; up to {len(scenes)} paid edits; run {run}")
-    print(f"Up to {len(scenes)} additional paid Claude reviews.")
+    print(f"Account {account}; {args.sport}/{args.scenario}/{team}; {len(scenes)} initial edits; up to {prepared['max_paid_edits']} paid edits; run {run}")
+    print(f"Up to {prepared['max_paid_edits']} paid Claude reviews (including corrections).")
     if input("Proceed? [y/N]: ").strip().lower() != "y":
         print("Cancelled. Prepared manifest remains; no image generation requested.")
         return
@@ -142,24 +142,11 @@ def main():
     output = scenario_dir / "output" / run / team
     output.mkdir(parents=True, exist_ok=True)
     results = {}
-    totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-    known = 0
     for scene in scenes:
-        base = f"{root}/items/{team}/{scene}/attempts/attempt-1"
-        try:
-            with s3.get_object(Bucket=bucket, Key=base + "/result.json")["Body"] as body:
-                result = json.load(body)
-        except ClientError as exc:
-            results[scene] = {"status": "NO_READABLE_RESULT", "code": exc.response["Error"]["Code"]}
-            continue
+        prefix = f"{root}/items/{team}/{scene}/attempts/"
+        result, base = collect_scene(s3, bucket, prefix, metadata[scene]["prompt_sha256"])
         results[scene] = result
-        usage = result.get("usage") or {}
-        if all(isinstance(usage.get(k), int) for k in totals):
-            known += 1
-            for k in totals:
-                totals[k] += usage[k]
         if result.get("status") == "SUCCESS":
-            attach_review(s3, bucket, base, result, metadata[scene]["prompt_sha256"])
             path = output / metadata[scene]["filename"]
             try:
                 if (result.get("candidate_key") != base + "/candidate.png"
@@ -179,8 +166,7 @@ def main():
                    results[s].get("validation", {}).get("verdict") == "PASS" for s in scenes)
     report = {"run_id": run, "sport": args.sport, "scenario": args.scenario, "team": team,
               "prompt_sha256": {s: metadata[s]["prompt_sha256"] for s in scenes}, "status": "SUCCESS" if complete else "INCOMPLETE",
-              "results": results, "known_usage_totals": totals,
-              "scenes_with_known_usage": known, "production_approved": False}
+              "results": results, "production_approved": False}
     report.update(usage_summary(results.values()))
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
+ATTEMPTS = ("attempt-1", "attempt-2", "attempt-3")
 MAX_SCENES = 4  # Bounded synchronous invocation; split larger scenarios into batches.
 
 
@@ -98,8 +99,8 @@ def configured_manifest(manifest, scenario, run, team):
     for scene in order:
         identifier(scene)
         item = items[team][scene]
-        if item["allowed_attempts"] != ["attempt-1"]:
-            raise ValueError("Only one attempt per scene is enabled")
+        if item["allowed_attempts"] not in ([ATTEMPTS[0]], list(ATTEMPTS)):
+            raise ValueError("Invalid attempt allowance")
         prompts(item["prompt_layers"])
         if digest(item["prompt_layers"]) != item["prompt_sha256"]:
             raise ValueError("Prompt snapshot checksum mismatch")

@@ -3,7 +3,7 @@ import uuid
 import time
 from agent.events import event
 from tools.scenario_config import (
-    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest,
+    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest, ATTEMPTS,
 )
 from tools.master_assets import pin_png, pin_json
 from agent.preparation import CONFIG_PREFIX
@@ -62,7 +62,7 @@ def prepare_batch(s3, store, bucket, payload, persist):
         run = uuid.uuid4().hex
         runs[team] = run
         items = {s: {"original": originals[s], "references": [kits[team]],
-                     "allowed_attempts": ["attempt-1"], "filename": config[s]["filename"],
+                     "allowed_attempts": list(ATTEMPTS), "filename": config[s]["filename"],
                      "prompt_layers": config[s]["prompt_layers"],
                      "prompt_sha256": digest(config[s]["prompt_layers"])} for s in scenes}
         manifest = {"schema_version": 2, "scenario_id": scenario, "scenario_name": name,
@@ -73,7 +73,8 @@ def prepare_batch(s3, store, bucket, payload, persist):
         manifests[team] = manifest
     batch = {"schema_version": 1, "batch_id": batch_id, "sport": sport,
              "scenario_id": scenario, "scenario_name": name, "teams": teams,
-             "runs": runs, "scenes": scene_meta, "max_paid_edits": len(teams)*len(scenes),
+             "runs": runs, "scenes": scene_meta, "initial_edits": len(teams)*len(scenes),
+             "max_paid_edits": len(teams)*len(scenes)*len(ATTEMPTS),
              "config_versions": versions}
     if persist:
         for team in teams:
@@ -98,8 +99,9 @@ def validate_batch(store, scenario, batch_id):
             or not teams or len(set(teams)) != len(teams) or set(teams) != set(runs)
             or len(set(runs.values())) != len(teams)
             or not 1 <= len(scene_ids) <= MAX_SCENES
-            or len(teams) * len(scene_ids) != batch["max_paid_edits"]
-            or batch["max_paid_edits"] > MAX_BATCH_EDITS):
+            or len(teams) * len(scene_ids) != batch["initial_edits"]
+            or batch["max_paid_edits"] != batch["initial_edits"] * len(ATTEMPTS)
+            or batch["initial_edits"] > MAX_BATCH_EDITS):
         raise ValueError("Invalid batch scope")
     for team in teams:
         identifier(team)
@@ -113,6 +115,7 @@ def validate_batch(store, scenario, batch_id):
         for scene in batch["scenes"]:
             item = manifest["items"][team][scene["id"]]
             if (item["prompt_sha256"] != scene["prompt_sha256"]
+                    or item["allowed_attempts"] != list(ATTEMPTS)
                     or item["filename"] != scene["filename"]):
                 raise ValueError("Child manifest metadata mismatch")
     return root, batch

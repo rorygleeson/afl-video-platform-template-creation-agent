@@ -6,7 +6,7 @@ import threading
 import time
 import boto3
 from tools.s3_storage import Storage
-from tools.scenario_config import configured_manifest, load_config_from
+from tools.scenario_config import configured_manifest, load_config_from, ATTEMPTS
 from tools.master_assets import pin_json
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
@@ -39,61 +39,85 @@ def generate_configured_set(payload):
     try:
         check = client.generate_team_image({"scenario_id": scenario, "run_id": run,
             "team_id": team, "scene_id": scenes[0], "attempt_id": "config-probe"})
-        if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2}:
+        if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2, "max_attempts": len(ATTEMPTS)}:
             raise ValueError("Incompatible Lambda")
     except Exception as exc:
         return {"status": "REJECTED", "reason": "Configured Lambda preflight failed: " + type(exc).__name__}
     results = {}
+    history = {scene: {} for scene in scenes}
     scope = {"scenario_id": scenario, "run_id": run, "team_id": team}
     if manifest.get("batch_id"):
         scope["batch_id"] = manifest["batch_id"]
     team_started = time.monotonic()
-    event("team_generation_started", **scope, scene_count=len(scenes))
-    for scene in scenes:
+
+    def generate(scene, attempt):
         started = time.monotonic()
-        event("image_generation_started", **scope, scene_id=scene, attempt_id="attempt-1")
+        event("image_generation_started", **scope, scene_id=scene, attempt_id=attempt)
         try:
-            response = client.generate_team_image({"scenario_id": scenario,
-                "run_id": run, "team_id": team, "scene_id": scene, "attempt_id": "attempt-1"})
+            response = client.generate_team_image({"scenario_id": scenario, "run_id": run,
+                "team_id": team, "scene_id": scene, "attempt_id": attempt})
             result = json.loads(response["content"][0]["text"])
             if response.get("isError") or not isinstance(result, dict):
                 raise ValueError("Invalid MCP result")
-            results[scene] = result
         except Exception as exc:
-            results[scene] = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
-        generated = results[scene]
-        event("image_generation_finished", **scope, scene_id=scene, attempt_id="attempt-1",
-              status=generated.get("status"), error_type=generated.get("error_type"),
-              started=started, usage=generated.get("usage"))
-        if generated.get("status") != "SUCCESS":
-            event("team_stopped_during_generation", **scope, scene_id=scene,
-                  status=generated.get("status"), started=team_started)
-            return {"status": "INCOMPLETE", "operation": operation, "run_id": run, "results": results}
-    event("team_generation_finished", **scope, scene_count=len(scenes), started=team_started)
+            result = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
+        result["attempt_id"] = attempt
+        history[scene][attempt] = result
+        results[scene] = result
+        event("image_generation_finished", **scope, scene_id=scene, attempt_id=attempt,
+              status=result.get("status"), error_type=result.get("error_type"),
+              started=started, usage=result.get("usage"))
+        return result.get("status") == "SUCCESS"
 
-    # Phase 2: every scene in the completed team is reviewed, even after a visual FAIL.
-    # Do not advance to another team or spend on corrections until the whole team is assessed.
-    review_started = time.monotonic()
-    event("team_review_started", **scope, scene_count=len(scenes))
-    for scene in scenes:
+    def review(scene, attempt):
         started = time.monotonic()
-        event("image_review_started", **scope, scene_id=scene, attempt_id="attempt-1")
+        event("image_review_started", **scope, scene_id=scene, attempt_id=attempt)
         try:
             verification = validate_candidate(store, bedrock_client(region), os.environ["CLAUDE_MODEL_ID"],
-                scenario, run, manifest["sport"], team, scene, manifest["items"][team][scene])
+                scenario, run, manifest["sport"], team, scene, manifest["items"][team][scene], attempt=attempt)
         except Exception as exc:
             verification = {"verdict": "NEEDS_REVIEW", "issues": [type(exc).__name__]}
         results[scene]["validation"] = verification
-        event("image_review_finished", **scope, scene_id=scene, attempt_id="attempt-1",
+        event("image_review_finished", **scope, scene_id=scene, attempt_id=attempt,
               verdict=verification.get("verdict"), issue_count=len(verification.get("issues", [])),
               started=started, usage=verification.get("usage"))
-    counts = {verdict: sum(r["validation"].get("verdict") == verdict for r in results.values())
-              for verdict in ("PASS", "FAIL", "NEEDS_REVIEW")}
-    status = "SUCCESS" if counts["PASS"] == len(scenes) else "INCOMPLETE"
-    event("team_review_finished", **scope, **counts, started=review_started)
-    event("team_finished", **scope, status=status, started=team_started)
-    return {"status": status, "operation": operation, "run_id": run, "results": results,
-            "review_counts": counts}
+
+    def finish():
+        counts = {verdict: sum(r.get("validation", {}).get("verdict") == verdict for r in results.values())
+                  for verdict in ("PASS", "FAIL", "NEEDS_REVIEW")}
+        status = "SUCCESS" if counts["PASS"] == len(scenes) else "INCOMPLETE"
+        event("team_finished", **scope, status=status, **counts, started=team_started)
+        return {"status": status, "operation": operation, "run_id": run,
+                "results": {scene: {**result, "attempts": history[scene]} for scene, result in results.items()},
+                "review_counts": counts}
+
+    event("team_generation_started", **scope, scene_count=len(scenes))
+    for scene in scenes:
+        if not generate(scene, ATTEMPTS[0]):
+            return finish()
+    event("team_generation_finished", **scope, scene_count=len(scenes), started=team_started)
+    review_started = time.monotonic()
+    event("team_review_started", **scope, scene_count=len(scenes))
+    for scene in scenes:
+        review(scene, ATTEMPTS[0])
+    event("team_review_finished", **scope, started=review_started)
+
+    # Assess the entire team first; ambiguity blocks further spending.
+    for attempt in ATTEMPTS[1:]:
+        if any(r.get("validation", {}).get("verdict") == "NEEDS_REVIEW" for r in results.values()):
+            break
+        for scene in scenes:
+            work = manifest["items"][team][scene]
+            if (results[scene].get("validation", {}).get("verdict") != "FAIL"
+                    or attempt not in work["allowed_attempts"]):
+                continue
+            event("image_correction_started", **scope, scene_id=scene, attempt_id=attempt)
+            if not generate(scene, attempt):
+                return finish()
+            review(scene, attempt)
+            if results[scene]["validation"].get("verdict") == "NEEDS_REVIEW":
+                return finish()
+    return finish()
 
 @app.entrypoint
 def invoke(payload):

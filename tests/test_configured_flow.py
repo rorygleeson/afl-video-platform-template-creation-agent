@@ -186,7 +186,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertEqual(self.gateway_calls, [])
         planned = self.runtime.invoke(dict(selection, operation="prepare_configured_set"))
         self.assertEqual(planned["status"], "READY")
-        self.assertEqual(planned["max_paid_edits"], 3)
+        self.assertEqual(planned["max_paid_edits"], 9)
         self.assertEqual(self.edits, [])
         self.assertEqual(self.gateway_calls, [])
         run = planned["run_id"]
@@ -218,7 +218,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         before = set(self.objects)
         check = self.runtime.invoke(dict(selection, operation="check_batch"))
         self.assertEqual(check["teams"], ["carlton", "richmond"])
-        self.assertEqual(check["max_paid_edits"], 6)
+        self.assertEqual(check["max_paid_edits"], 18)
         self.assertEqual(set(self.objects), before)
         planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
         self.assertEqual(planned["status"], "READY")
@@ -253,7 +253,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         planned = self.runtime.invoke(dict(selection, expected_teams=18, operation="check_batch"))
         self.assertEqual(planned["status"], "CHECKED")
         self.assertEqual(len(planned["teams"]), 18)
-        self.assertEqual(planned["max_paid_edits"], 54)
+        self.assertEqual(planned["max_paid_edits"], 162)
         self.assertEqual(set(self.objects), before)
         self.assertEqual(self.edits, [])
         self.assertEqual(self.gateway_calls, [])
@@ -286,6 +286,8 @@ class ConfiguredFlowTests(unittest.TestCase):
             {"verdict": "PASS", "issues": [], "correction_instructions": ""},
             {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit"},
             {"verdict": "PASS", "issues": [], "correction_instructions": ""},
+            {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit"},
+            {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit"},
         ])
         def converse(**kwargs):
             self.reviews.append(kwargs)
@@ -301,7 +303,7 @@ class ConfiguredFlowTests(unittest.TestCase):
             self.runtime.invoke({"operation": "start_batch", "batch_id": planned["batch_id"],
                                  "scenario_id": planned["scenario_id"]})
         root = f"scenarios/{planned['scenario_id']}/runs/{planned['batch_id']}"
-        self.assertEqual(self.timeline, ["generate"]*3 + ["review"]*3)
+        self.assertEqual(self.timeline, ["generate"]*3 + ["review"]*3 + ["generate", "review"]*2)
         self.assertEqual(self.objects[root + "/batch-result.json"]["status"], "INCOMPLETE")
         child = self.objects[root + "/progress/carlton-result.json"]
         self.assertEqual(child["review_counts"], {"PASS": 2, "FAIL": 1, "NEEDS_REVIEW": 0})
@@ -329,6 +331,45 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertEqual(len(self.edits), 3)
         self.assertEqual(len(self.reviews), 3)
         self.assertEqual(self.timeline, ['generate'] * 3 + ['review'] * 3)
+
+    def test_targeted_correction_preserves_passing_scenes(self):
+        self.setup_run("afl", "spectacular-mark")
+        for work in self.objects[self.root + "/manifest.json"]["items"][self.team].values():
+            work["allowed_attempts"] = ["attempt-1", "attempt-2", "attempt-3"]
+        passed = {"verdict": "PASS", "issues": [], "correction_instructions": ""}
+        failed = {"verdict": "FAIL", "issues": ["Wrong sash"], "correction_instructions": "Correct sash direction"}
+        reviews = iter([passed, failed, passed, passed])
+        def converse(**kwargs):
+            self.timeline.append("review")
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(reviews))}]}}}
+        self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
+        outcome = self.runtime.invoke(self.payload)
+        self.assertEqual(outcome["status"], "SUCCESS")
+        self.assertEqual(self.timeline, ["generate"]*3 + ["review"]*3 + ["generate", "review"])
+        self.assertEqual(self.edits[1][:2], self.edits[3][:2])
+        self.assertIn("Correct sash direction", self.edits[3][2])
+        self.assertEqual(outcome["results"]["scene2"]["attempt_id"], "attempt-2")
+        self.assertEqual(len(outcome["results"]["scene2"]["attempts"]), 2)
+        self.assertEqual(len(outcome["results"]["scene1"]["attempts"]), 1)
+        self.assertEqual(self.gateway_calls[-1]["scene_id"], "scene2")
+        args = {**self.payload, "scene_id": "scene1", "attempt_id": "attempt-2"}
+        with self.assertRaises(ValueError):
+            self.handler.handler(args, self.context)
+        self.assertEqual(len(self.edits), 4)
+
+    def test_ambiguous_review_prevents_correction(self):
+        self.setup_run("afl", "spectacular-mark")
+        for work in self.objects[self.root + "/manifest.json"]["items"][self.team].values():
+            work["allowed_attempts"] = ["attempt-1", "attempt-2", "attempt-3"]
+        reviews = iter(["FAIL", "NEEDS_REVIEW", "PASS"])
+        def converse(**kwargs):
+            verdict = next(reviews)
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({
+                "verdict": verdict, "issues": [] if verdict == "PASS" else ["Problem"],
+                "correction_instructions": "Fix kit" if verdict == "FAIL" else ""})}]}}}
+        self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
+        self.assertEqual(self.runtime.invoke(self.payload)["status"], "INCOMPLETE")
+        self.assertEqual(len(self.edits), 3)
 
     def test_duplicate_generation_and_review_do_not_repeat_paid_calls(self):
         self.setup_run("afl", "spectacular-mark")

@@ -1,7 +1,7 @@
 """Cloud-only planning and preparation. No model, Gateway or paid image calls."""
 import uuid
 from tools.scenario_config import (
-    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest,
+    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest, ATTEMPTS,
 )
 from tools.master_assets import master_keys, pin_png, pin_json
 
@@ -31,7 +31,7 @@ def prepare(s3, store, bucket, payload, persist):
     kit = pin_png(s3, bucket, kit_key)
     originals = {s: pin_png(s3, bucket, key) for s, key in original_keys.items()}
     run = uuid.uuid4().hex
-    items = {s: {"original": originals[s], "references": [kit], "allowed_attempts": ["attempt-1"],
+    items = {s: {"original": originals[s], "references": [kit], "allowed_attempts": list(ATTEMPTS),
                  "filename": config[s]["filename"], "prompt_layers": config[s]["prompt_layers"],
                  "prompt_sha256": digest(config[s]["prompt_layers"])} for s in scenes}
     manifest = {"schema_version": 2, "scenario_id": scenario, "scenario_name": name,
@@ -44,5 +44,5 @@ def prepare(s3, store, bucket, payload, persist):
             "sport": sport, "scenario_id": scenario, "scenario_name": name, "team_id": team,
             "scenes": [{"id": s, "filename": items[s]["filename"],
                         "prompt_sha256": items[s]["prompt_sha256"]} for s in scenes],
-            "max_paid_edits": len(scenes), "master_assets": [kit, *originals.values()],
+            "initial_edits": len(scenes), "max_paid_edits": len(scenes)*len(ATTEMPTS), "master_assets": [kit, *originals.values()],
             "config_versions": config_versions}

@@ -1,5 +1,6 @@
 """Read saved validation alongside a generation result; fail closed."""
 import json
+from tools.scenario_config import ATTEMPTS
 
 
 def attach_review(s3, bucket, base, result, expected_prompt):
@@ -36,11 +37,43 @@ def scene_status(s3, bucket, base, keys):
     return "NOT STARTED"
 
 
+def latest_scene_status(s3, bucket, prefix, keys):
+    for attempt in reversed(ATTEMPTS):
+        base = prefix + attempt + "/"
+        if any(key.startswith(base) for key in keys):
+            return attempt + ": " + scene_status(s3, bucket, base, keys)
+    return "NOT STARTED"
+
+
+def collect_scene(s3, bucket, prefix, expected_prompt):
+    keys = {obj["Key"] for page in s3.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=prefix) for obj in page.get("Contents", [])}
+    attempts = {}
+    for attempt in ATTEMPTS:
+        base = prefix + attempt
+        if not any(key.startswith(base + "/") for key in keys):
+            continue
+        try:
+            with s3.get_object(Bucket=bucket, Key=base + "/result.json")["Body"] as body:
+                result = json.load(body)
+            if result.get("attempt_id") != attempt:
+                raise ValueError("Attempt mismatch")
+            if result.get("status") == "SUCCESS":
+                attach_review(s3, bucket, base, result, expected_prompt)
+        except Exception as exc:
+            result = {"status": "NO_READABLE_RESULT", "error_type": type(exc).__name__, "attempt_id": attempt}
+        attempts[attempt] = result
+    if not attempts:
+        return {"status": "NOT_STARTED", "attempts": {}}, None
+    latest = next(reversed(attempts))
+    return {**attempts[latest], "attempts": attempts}, prefix + latest
+
+
 def usage_summary(results, fields=("input_tokens", "output_tokens", "total_tokens")):
     generation = dict.fromkeys(fields, 0)
     review = dict.fromkeys(("inputTokens", "outputTokens", "totalTokens"), 0)
     known_generation = known_review = 0
-    for result in results:
+    for result in (attempt for scene in results for attempt in (scene["attempts"].values() if "attempts" in scene else [scene])):
         usage = result.get("usage") or {}
         if all(type(usage.get(k)) is int for k in generation):
             known_generation += 1
@@ -51,5 +84,5 @@ def usage_summary(results, fields=("input_tokens", "output_tokens", "total_token
             known_review += 1
             for k in review:
                 review[k] += usage[k]
-    return {"openai_known_usage": generation, "openai_scenes_with_known_usage": known_generation,
-            "bedrock_known_usage": review, "bedrock_scenes_with_known_usage": known_review}
+    return {"openai_known_usage": generation, "openai_attempts_with_known_usage": known_generation,
+            "bedrock_known_usage": review, "bedrock_attempts_with_known_usage": known_review}
