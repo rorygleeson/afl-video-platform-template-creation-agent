@@ -4,9 +4,10 @@ __pycache__/
 .env
 .env.*
 config/settings.json
-references/
-scenarios/
+/references/
+/scenarios/
 build/
 dist/
 *.pem
 *.key
+

@@ -63,8 +63,8 @@ def handler(event, context):
     if manifest.get("schema_version") == 2:
         sport, _ = configured_manifest(manifest, scenario, run, team)
         prompt, _ = prompts(work["prompt_layers"])
-    elif manifest.get("schema_version") is not None:
-        raise ValueError("Unsupported manifest schema")
+    elif manifest.get("schema_version") is not None or scenario not in ("pilot", "smoke-test"):
+        raise ValueError("Unsupported manifest schema or legacy scenario")
     if attempt == "config-probe" and manifest.get("schema_version") == 2:
         return {"status": "CONFIG_READY", "schema_version": 2}
     if attempt not in work["allowed_attempts"]:

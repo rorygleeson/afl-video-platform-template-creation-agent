@@ -32,6 +32,66 @@ export compatibility; underscores and hyphens are accepted. Local references and
 scenario image folders remain Git-ignored. Configuration JSON is tracked separately
 under config/ so it can be versioned without committing image assets.
 
+### Adding a team, scenario or sport
+
+There is **no central list** of sports, scenarios or teams to maintain. The launcher
+selects configuration by sport and scenario ID, and selects the kit by team ID.
+
+| What is new? | What do I add or change? |
+|---|---|
+| Another team in an existing sport | references/<sport>/<team>/kit.png only; no prompt JSON change |
+| Another scenario in an existing sport | One new config/scenarios/<sport>/<scenario>.json plus that scenario's input PNGs |
+| Another sport | One new config/prompts/<sport>.json, its team kits, at least one scenario JSON and corresponding input PNGs; verify IAM reference read access |
+| Another scene within a scenario | Add its id and filename to that scenario's scenes array and add the PNG; optional scene prompt |
+| Change the instructions | Edit only the relevant layer and increment its version; existing runs retain their snapshots |
+
+For a second AFL scenario, create
+`config/scenarios/afl/spectacular-mark.json` (do not change the existing
+grand-final-winning-kick.json):
+
+```json
+{
+  "sport": "afl",
+  "scenario_id": "spectacular-mark",
+  "version": "1",
+  "generation": "Preserve the marking action and every other player.",
+  "validation": "Check the marking action and all opposition players.",
+  "scenes": [
+    {"id": "scene1", "filename": "scene1-start-masked.png"},
+    {"id": "scene2", "filename": "scene2-start-masked.png", "prompt": {
+      "version": "1",
+      "generation": "Preserve the player's raised arms and football.",
+      "validation": "Check raised arms and ball position."
+    }}
+  ]
+}
+```
+
+The sport and scenario IDs must match their folder/file names; use lower-case
+letters, numbers, hyphens or underscores. The image filenames must match the
+actual PNGs (in this example, two images under
+`scenarios/afl/spectacular-mark/input/`). The scene prompt is optional. Reuse
+existing AFL team kit references and the global and AFL prompt JSON unchanged.
+For a brand-new sport, copy an existing sport prompt as a starting point and
+replace its generation and validation garment/equipment rules.
+
+Before generation, run a no-AWS/no-charge plan:
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --plan
+```
+
+Only the selected configuration and inputs are loaded. JSON files are local
+authoring files; the script snapshots them into S3 automatically when a run is
+confirmed. Do not manually upload the prompt files or rebuild AWS packages for
+routine config edits. New config JSON can be committed to Git (no secrets or private
+assets); root-level scenarios/ and references/ remain ignored.
+
+Ten offline unit tests include two sports through mocked Runtime/Lambda calls,
+cross-sport reference rejection, adding new scenarios/sports without changing code,
+and prompt checksum verification. Real AWS permissions, MCP calls and image quality
+for this version still need live verification.
+
 ### Prompt hierarchy
 
 Every layer contains version, generation and validation strings: global preservation

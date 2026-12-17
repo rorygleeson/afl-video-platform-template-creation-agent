@@ -1,4 +1,7 @@
 import copy
+import json
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 from tools.scenario_config import (
@@ -60,6 +63,49 @@ class ScenarioConfigTests(unittest.TestCase):
                 mutate(manifest)
                 with self.assertRaises(ValueError):
                     self.check(manifest)
+
+    def test_add_scenario_and_new_sport_without_code_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "config"
+            shutil.copytree(ROOT, root)
+            # Add a second AFL scenario using the existing AFL sport prompt.
+            mark = {"sport": "afl", "scenario_id": "spectacular-mark", "version": "1",
+                    "generation": "Preserve the airborne marking action.",
+                    "validation": "Check the marking action.",
+                    "scenes": [{"id": "opening", "filename": "opening.png"},
+                               {"id": "catch", "filename": "catch.png", "prompt": {
+                                   "version": "1", "generation": "Preserve both hands on the ball.",
+                                   "validation": "Check hand placement."}}]}
+            (root / "scenarios/afl/spectacular-mark.json").write_text(json.dumps(mark), encoding="utf-8")
+            scenes = load_config(root, "afl", "spectacular-mark")
+            self.assertEqual(list(scenes), ["opening", "catch"])
+            generation, validation = prompts(scenes["catch"]["prompt_layers"])
+            self.assertIn("guernsey", generation)
+            self.assertIn("airborne marking", generation)
+            self.assertIn("both hands", generation)
+            self.assertIn("hand placement", validation)
+            self.assertNotIn("winning-kick", generation)
+            self.assertNotEqual(storage_id("afl", "spectacular-mark"),
+                                storage_id("afl", "grand-final-winning-kick"))
+
+            # Add an entirely new sport, with the same scenario and scene IDs.
+            (root / "prompts/soccer.json").write_text(json.dumps({
+                "version": "1", "generation": "Change only the target shirt and shorts.",
+                "validation": "Check soccer kit."
+            }), encoding="utf-8")
+            (root / "scenarios/soccer").mkdir()
+            soccer = dict(mark, sport="soccer", generation="Preserve the penalty kick.",
+                          validation="Check penalty kick.")
+            (root / "scenarios/soccer/spectacular-mark.json").write_text(json.dumps(soccer), encoding="utf-8")
+            other = load_config(root, "soccer", "spectacular-mark")
+            self.assertIn("soccer kit", prompts(other["opening"]["prompt_layers"])[1])
+            self.assertNotIn("guernsey", prompts(other["opening"]["prompt_layers"])[0])
+            self.assertNotEqual(storage_id("afl", "spectacular-mark"),
+                                storage_id("soccer", "spectacular-mark"))
+
+    def test_legacy_namespace_is_distinct(self):
+        self.assertNotEqual(storage_id("afl", "pilot"), "pilot")
+        self.assertNotEqual(storage_id("afl", "smoke-test"), "smoke-test")
 
     def test_path_traversal_rejected(self):
         for value in ("../afl", "afl/cricket", "afl--cricket", "UPPER", ""):

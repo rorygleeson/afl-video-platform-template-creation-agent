@@ -1,4 +1,4 @@
-"""Connectivity probes and bounded sequential Richmond pilot; validation not enabled."""
+"""Connectivity probes and bounded configured scenario generation; validation not enabled."""
 import os
 import re
 import json
@@ -106,7 +106,7 @@ def invoke(payload):
                     "run_id": run, "error_type": type(exc).__name__}
         return {"status": "MCP_ERROR" if result.get("isError") else "MCP_RETURNED",
                 "operation": operation, "run_id": run, "mcp_result": result}
-    return {"status": "REJECTED", "reason": "Use health, claude, discover, image_smoke or generate_team_set"}
+    return {"status": "REJECTED", "reason": "Use health, claude, discover, image_smoke, generate_team_set or generate_configured_set"}
 
 if __name__ == "__main__":
     app.run()
