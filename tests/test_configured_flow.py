@@ -119,7 +119,7 @@ class ConfiguredFlowTests(unittest.TestCase):
             self.reviews.append(kwargs)
             self.timeline.append('review')
             return {"stopReason": "end_turn",
-                    "output": {"message": {"content": [{"text": '{"verdict":"PASS","issues":[],"correction_instructions":"","correction_codes":[]}'}]}},
+                    "output": {"message": {"content": [{"text": '{"review":{"verdict":"PASS"}}'}]}},
                     "usage": {"inputTokens": 10, "outputTokens": 5}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
 
@@ -344,16 +344,16 @@ class ConfiguredFlowTests(unittest.TestCase):
         selection = self.seed_batch()
         planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
         reviews = iter([
-            {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []},
+            {"verdict": "PASS"},
             {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit", "correction_codes": ["TOP_DESIGN"]},
-            {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []},
+            {"verdict": "PASS"},
             {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit", "correction_codes": ["TOP_DESIGN"]},
             {"verdict": "FAIL", "issues": ["Incorrect garment"], "correction_instructions": "Correct kit", "correction_codes": ["TOP_DESIGN"]},
         ])
         def converse(**kwargs):
             self.reviews.append(kwargs)
             self.timeline.append("review")
-            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(reviews))}]}}}
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({"review": next(reviews)})}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         class InlineThread:
             def __init__(inner, target, **kw):
@@ -384,7 +384,7 @@ class ConfiguredFlowTests(unittest.TestCase):
             self.reviews.append(kwargs)
             self.timeline.append('review')
             return {"stopReason": "end_turn",
-                    "output": {"message": {"content": [{"text": '{"verdict":"FAIL","issues":["Opponent changed"],"correction_instructions":"Preserve opponent","correction_codes":["OTHER_PLAYER_PRESERVATION"]}'}]}}}
+                    "output": {"message": {"content": [{"text": '{"review":{"verdict":"FAIL","issues":["Opponent changed"],"correction_instructions":"Preserve opponent","correction_codes":["OTHER_PLAYER_PRESERVATION"]}}'}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         result = self.runtime.invoke(self.payload)
         self.assertEqual(result["status"], "INCOMPLETE")
@@ -397,12 +397,12 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.setup_run("afl", "spectacular-mark")
         for work in self.objects[self.root + "/manifest.json"]["items"][self.team].values():
             work["allowed_attempts"] = ["attempt-1", "attempt-2", "attempt-3"]
-        passed = {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []}
+        passed = {"verdict": "PASS"}
         failed = {"verdict": "FAIL", "issues": ["Wrong sash"], "correction_instructions": "Correct sash direction", "correction_codes": ["TOP_DESIGN"]}
         reviews = iter([passed, failed, passed, passed])
         def converse(**kwargs):
             self.timeline.append("review")
-            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(reviews))}]}}}
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({"review": next(reviews)})}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         outcome = self.runtime.invoke(self.payload)
         self.assertEqual(outcome["status"], "SUCCESS")
@@ -421,11 +421,11 @@ class ConfiguredFlowTests(unittest.TestCase):
 
     def test_invalid_json_retries_claude_only_and_records_usage(self):
         self.setup_run("afl", "spectacular-mark")
-        good = {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []}
+        good = {"verdict": "PASS"}
         def converse(**kwargs):
             self.reviews.append(kwargs)
             self.assertIn("outputConfig", kwargs)
-            value = "invalid json" if len(self.reviews) == 1 else json.dumps(good)
+            value = "invalid json" if len(self.reviews) == 1 else json.dumps({"review": good})
             return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": value}]}},
                     "usage": {"inputTokens": 10, "outputTokens": 2, "totalTokens": 12}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
@@ -439,12 +439,12 @@ class ConfiguredFlowTests(unittest.TestCase):
 
     def test_reverify_existing_inconclusive_candidate_without_edits(self):
         self.setup_run("afl", "spectacular-mark")
-        bad = {"verdict": "PASS", "issues": ["All garments correct"], "correction_instructions": "", "correction_codes": []}
-        passed = {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []}
+        bad = {"verdict": "PASS", "issues": ["All garments correct"], "correction_instructions": "All kit details correct", "correction_codes": ["TOP_DESIGN", "SOCK_DESIGN"]}
+        passed = {"verdict": "PASS"}
         responses = iter([bad, bad, passed, passed, passed])
         def converse(**kwargs):
             self.reviews.append(kwargs)
-            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(responses))}]}}}
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({"review": next(responses)})}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         outcome = self.runtime.invoke(self.payload)
         self.assertEqual(outcome["status"], "INCOMPLETE")
@@ -456,6 +456,8 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertIn("CONTRADICTORY_PASS", previous["issues"][0])
         self.assertEqual(previous["review_calls"][0]["error_reason"], "CONTRADICTORY_PASS")
         self.assertIn("All garments correct", previous["review_calls"][0]["rejected_response"])
+        self.assertIn("CONTRADICTORY_PASS", self.reviews[1]["messages"][0]["content"][-1]["text"])
+        self.assertEqual(self.reviews[0]["outputConfig"], self.reviews[1]["outputConfig"])
         gateway_calls = len(self.gateway_calls)
         payload = {**self.payload, "operation": "reverify_candidate", "scene_id": "scene1",
                    "attempt_id": "attempt-1", "recheck_id": "c"*32}
@@ -488,13 +490,13 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.setup_run("afl", "spectacular-mark")
         for work in self.objects[self.root + "/manifest.json"]["items"][self.team].values():
             work["allowed_attempts"] = ["attempt-1", "attempt-2", "attempt-3"]
-        pass_review = {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []}
+        pass_review = {"verdict": "PASS"}
         fail_review = {"verdict": "FAIL", "issues": ["Wrong socks"],
                        "correction_instructions": "Add tiger logo and change boots to red",
                        "correction_codes": ["SOCK_DESIGN"]}
         reviews = iter([fail_review, pass_review, pass_review, pass_review])
         def converse(**kwargs):
-            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(reviews))}]}}}
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({"review": next(reviews)})}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         outcome = self.runtime.invoke(self.payload)
         self.assertEqual(outcome["status"], "SUCCESS")
@@ -509,10 +511,12 @@ class ConfiguredFlowTests(unittest.TestCase):
         reviews = iter(["FAIL", "NEEDS_REVIEW", "PASS"])
         def converse(**kwargs):
             verdict = next(reviews)
-            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({
-                "verdict": verdict, "issues": [] if verdict == "PASS" else ["Problem"],
-                "correction_instructions": "Fix kit" if verdict == "FAIL" else "",
-                "correction_codes": ["TOP_DESIGN"] if verdict == "FAIL" else []})}]}}}
+            review = {"verdict": verdict}
+            if verdict != "PASS":
+                review["issues"] = ["Problem"]
+            if verdict == "FAIL":
+                review.update(correction_instructions="Fix kit", correction_codes=["TOP_DESIGN"])
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps({"review": review})}]}}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
         self.assertEqual(self.runtime.invoke(self.payload)["status"], "INCOMPLETE")
         self.assertEqual(len(self.edits), 3)
