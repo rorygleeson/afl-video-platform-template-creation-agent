@@ -7,8 +7,9 @@ import re
 import boto3
 from tools.s3_storage import Storage
 from tools.openai_editor import edit
+from tools.scenario_config import configured_manifest, prompts
 
-ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 BASE_PROMPT = (
     "Edit only the FIRST image, which is the original scene. All subsequent "
     "images are approved target-team kit references (such as kit.png), not scenes to edit. "
@@ -57,11 +58,22 @@ def handler(event, context):
     if manifest["scenario_id"] != scenario or manifest["run_id"] != run:
         raise ValueError("Manifest mismatch")
     work = manifest["items"][team][scene]
+    sport = "afl"
+    prompt = BASE_PROMPT
+    if manifest.get("schema_version") == 2:
+        sport, _ = configured_manifest(manifest, scenario, run, team)
+        prompt, _ = prompts(work["prompt_layers"])
+    elif manifest.get("schema_version") is not None:
+        raise ValueError("Unsupported manifest schema")
+    if attempt == "config-probe" and manifest.get("schema_version") == 2:
+        return {"status": "CONFIG_READY", "schema_version": 2}
     if attempt not in work["allowed_attempts"]:
         raise ValueError("Attempt not authorised")
     instructions = event.get("editing_instructions", "")
     if not isinstance(instructions, str) or len(instructions) > 4000:
         raise ValueError("Invalid instructions")
+    if manifest.get("schema_version") == 2 and instructions:
+        raise ValueError("Configured runs use only versioned prompt layers")
     base = f"{root}/items/{team}/{scene}/attempts/{attempt}"
     result_key = base + "/result.json"
     # Claim first: no second paid request for this identifier.
@@ -80,7 +92,7 @@ def handler(event, context):
     submitted = False
     try:
         original = read_asset(store, work["original"], f"scenarios/{scenario}/input/")
-        refs = [read_asset(store, p, f"references/afl/{team}/")
+        refs = [read_asset(store, p, f"references/{sport}/{team}/")
                 for p in work["references"]]
         if not refs:
             raise ValueError("Missing approved kit references")
@@ -90,7 +102,7 @@ def handler(event, context):
         submitted = True
         image, metadata = edit(api_key, os.environ["IMAGE_MODEL"],
                                os.environ["IMAGE_SIZE"], os.environ["IMAGE_QUALITY"],
-                               original, refs, BASE_PROMPT + "\n" + instructions)
+                               original, refs, prompt + "\n" + instructions)
         key = base + "/candidate.png"
         saved = store.create(key, image, "image/png")
         result = {"status": "SUCCESS", "attempt_id": attempt,
@@ -112,5 +124,9 @@ def handler(event, context):
             if code in (400, 401, 403, 404, 422, 429):
                 result["status"] = "REJECTED"
         print(json.dumps(result))
+    if manifest.get("schema_version") == 2:
+        result["prompt_sha256"] = work["prompt_sha256"]
+        result["sport"] = sport
     store.create_json(result_key, result)
     return result
+

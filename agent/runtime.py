@@ -1,6 +1,10 @@
 """Connectivity probes and bounded sequential Richmond pilot; validation not enabled."""
 import os
 import re
+import json
+import boto3
+from tools.s3_storage import Storage
+from tools.scenario_config import configured_manifest
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
 from tools.gateway_client import GatewayClient
@@ -17,6 +21,46 @@ def invoke(payload):
     if operation == "discover":
         client = GatewayClient(os.environ["GATEWAY_URL"], os.environ["WORKSPACE_REGION"])
         return {"status": "SUCCESS", "operation": operation, **client.discover()}
+    if operation == "generate_configured_set":
+        run = payload.get("run_id")
+        scenario = payload.get("scenario_id")
+        team = payload.get("team_id")
+        if (not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)
+                or not isinstance(scenario, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", scenario)):
+            return {"status": "REJECTED", "reason": "Invalid run or scenario ID"}
+        region = os.environ["WORKSPACE_REGION"]
+        try:
+            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+            bucket = f"afl-template-agent-{account}-{region}"
+            store = Storage(boto3.client("s3", region_name=region), bucket)
+            manifest = store.read_json(f"scenarios/{scenario}/runs/{run}/manifest.json")
+            _, scenes = configured_manifest(manifest, scenario, run, team)
+        except Exception as exc:
+            return {"status": "REJECTED", "reason": type(exc).__name__}
+        client = GatewayClient(os.environ["GATEWAY_URL"], region)
+        try:
+            check = client.generate_team_image({"scenario_id": scenario, "run_id": run,
+                "team_id": team, "scene_id": scenes[0], "attempt_id": "config-probe"})
+            if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2}:
+                raise ValueError("Incompatible Lambda")
+        except Exception as exc:
+            return {"status": "REJECTED", "reason": "Configured Lambda preflight failed: " + type(exc).__name__}
+        results = {}
+        for scene in scenes:
+            try:
+                response = client.generate_team_image({"scenario_id": scenario,
+                    "run_id": run, "team_id": team, "scene_id": scene, "attempt_id": "attempt-1"})
+                result = json.loads(response["content"][0]["text"])
+                if response.get("isError") or not isinstance(result, dict):
+                    raise ValueError("Invalid MCP result")
+                results[scene] = result
+            except Exception as exc:
+                results[scene] = {"status": "UNCERTAIN", "error_type": type(exc).__name__}
+            if results[scene].get("status") != "SUCCESS":
+                break
+        return {"status": "SUCCESS" if len(results) == len(scenes) and all(
+                    r.get("status") == "SUCCESS" for r in results.values()) else "INCOMPLETE",
+                "operation": operation, "run_id": run, "results": results}
     if operation == "generate_team_set":
         run = payload.get("run_id")
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):
@@ -32,7 +76,6 @@ def invoke(payload):
                          "editing_instructions": "Match the approved Richmond kit reference."}
             try:
                 response = client.generate_team_image(arguments)
-                import json
                 result = json.loads(response["content"][0]["text"])
                 if response.get("isError") or not isinstance(result, dict):
                     raise ValueError("Invalid MCP result")
@@ -67,3 +110,4 @@ def invoke(payload):
 
 if __name__ == "__main__":
     app.run()
+

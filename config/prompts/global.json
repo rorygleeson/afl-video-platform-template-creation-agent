@@ -1,0 +1,5 @@
+{
+  "version": "1",
+  "generation": "Edit only the FIRST image, the original scene. Subsequent images are approved target-team kit references, not scenes to edit. Change only the explicitly specified target garments on the intended player. Preserve identity, face mask where present, skin, limbs, body shape, pose, position, other people, occlusion boundaries, objects, background, lighting, camera angle, framing and composition. Do not introduce logos, crests, sponsor or manufacturer marks, or text on edited garments. If the target is ambiguous, do not guess. These preservation restrictions take precedence over more specific instructions.",
+  "validation": "Compare original, kit reference and candidate. Check correct target and garment design, preserved identity/mask, pose, occlusions, other people, objects and composition, and absence of newly introduced marks or artefacts. Flag ambiguity for human review."
+}

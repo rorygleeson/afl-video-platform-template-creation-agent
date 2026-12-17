@@ -1,0 +1,5 @@
+{
+  "version": "1",
+  "generation": "Edit only the explicitly identified target player's shirt and trousers to match the kit. Preserve all other players, helmet, gloves, pads, shoes, bat, ball, stumps, pitch and spectators.",
+  "validation": "Check the target shirt and trousers against the kit; verify all cricket equipment, other players and scene elements remain unchanged."
+}

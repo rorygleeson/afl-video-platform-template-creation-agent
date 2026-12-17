@@ -2,6 +2,116 @@
 
 An AI agent designed to automate the creation of team-specific reference image templates for the [AFL Video Platform](https://github.com/rorygleeson/afl-video-platform).
 
+## Multi-sport configuration — next deployment (17 December 2026)
+
+The existing Richmond pilot and all its S3/local outputs remain unchanged. Inspect the
+three existing candidates manually before authorising another paid run. The following
+configuration-driven implementation supersedes the hardcoded pilot for new scenarios;
+older milestone instructions below are retained for the verified legacy smoke tests.
+
+### Where to put files
+
+```text
+config/
+  prompts/global.json
+  prompts/afl.json
+  prompts/cricket.json
+  scenarios/afl/grand-final-winning-kick.json
+  scenarios/cricket/ashes-winning-six.json
+references/afl/<team>/kit.png
+references/cricket/<team>/kit.png
+scenarios/afl/grand-final-winning-kick/input/scene1-start-masked.png
+scenarios/afl/grand-final-winning-kick/input/scene2-start-masked.png
+scenarios/afl/grand-final-winning-kick/input/scene3-start-masked.png
+scenarios/cricket/ashes-winning-six/input/scene1.png
+```
+
+The cricket configuration is an **untested example**, not a deployed cricket scenario.
+Keep each team's kit in its own folder. Use the exact production team IDs for AFL
+export compatibility; underscores and hyphens are accepted. Local references and
+scenario image folders remain Git-ignored. Configuration JSON is tracked separately
+under config/ so it can be versioned without committing image assets.
+
+### Prompt hierarchy
+
+Every layer contains version, generation and validation strings: global preservation
+rules, sport-specific garment rules, scenario instructions, and an optional per-scene
+prompt object. A scenario defines ordered scene IDs and PNG filenames. Edit/add config
+files to add sports, scenes or prompts; no code rebuild is needed for those changes
+after the new Lambda and Runtime have been deployed. Do not override global
+preservation rules. Validation instructions are captured but Claude visual validation
+and correction are still **not implemented**.
+
+The launcher validates configuration and snapshots all prompt layers with SHA-256
+per scene into an S3 run manifest. Runtime reads the manifest, validates its scope,
+and calls the existing Gateway MCP tool sequentially. Lambda constructs the editing
+prompt from the verified snapshot; it rejects arbitrary additional editing instructions
+for configured runs. A no-image compatibility probe prevents the new Runtime from
+submitting a paid request to the old Lambda. Existing pilot/smoke operations still
+use their legacy AFL prompt. Results record the prompt checksum and sport.
+
+The S3 namespace is intentionally flat at the scenario level to retain the existing
+MCP schema and minimise IAM changes:
+
+```text
+references/<sport>/<team>/runs/<run-id>/kit.png
+scenarios/<sport>--<scenario>/input/<run-id>/<scene>.png
+scenarios/<sport>--<scenario>/runs/<run-id>/manifest.json
+scenarios/<sport>--<scenario>/runs/<run-id>/items/<team>/<scene>/attempts/attempt-1/
+```
+
+No new S3 bucket, Gateway, target schema or role is required. Check the existing
+Runtime role can read scenario manifests and Lambda role can read the relevant
+references and scenario inputs. If the policies currently restrict references to
+references/afl/*, add **only** the new sport prefix (e.g. references/cricket/*) to the
+applicable read permissions when onboarding cricket; review the laptop user's access
+as well. Do not grant write access to approved or production assets. No IAM policy
+has been changed as part of this source update.
+
+### Deployment and safe local planning
+
+When ready, in Windows CMD from C:\Dev\afl-agent with .venv activated:
+
+```cmd
+git pull
+python -m unittest discover -s tests
+python -m compileall -q agent tools scripts lambda
+```
+
+A plan can reuse the current pilot inputs without copying, touching AWS or paying:
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario grand-final-winning-kick --team richmond --input-dir scenarios/pilot/input --plan
+```
+
+Only after reviewing the existing Richmond candidates and deciding to proceed,
+deploy Lambda first, then build/upload Runtime and update the existing Runtime in
+the AWS Console (same settings, role, entry point and environment variables):
+
+```cmd
+python -m scripts.deploy lambda
+python -m scripts.deploy runtime
+```
+
+Verify the DEFAULT endpoint is on the updated version and run the existing health
+and discovery probes. No paid image generation occurs during deployment or planning.
+When explicitly authorised, replace YOUR_RUNTIME_ARN with the actual Runtime ARN:
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario grand-final-winning-kick --team richmond --input-dir scenarios/pilot/input --runtime-arn YOUR_RUNTIME_ARN
+```
+
+Select another team with --team; the corresponding kit.png is automatically used.
+The launcher defaults to all scenes in the configuration, allows repeated --scene
+arguments to select a subset, and downloads candidates into
+scenarios/<sport>/<scenario>/output/<run-id>/<team> with report.json. It confirms
+paid edit count, displays read-only S3 progress and stops on the first failed or
+uncertain attempt. One team and at most four scenes per invocation are intentionally
+supported in this bounded synchronous iteration; larger scenarios may be divided into
+explicit scene batches. All-team batch scheduling, checkpointed resume, Claude
+validation, automatic correction, production dimensions and approved export remain
+future work. Do not blindly repeat uncertain runs.
+
 ## Purpose
 
 For each new video scenario, three default reference images are supplied. The agent creates a version of each image for every AFL team, adapting only the grey-masked user's guernsey and shorts to match approved team colours and kit references; all other players, socks and boots must remain unchanged. The original pose, composition, background, camera angle, lighting and head mask should remain unchanged.
@@ -602,3 +712,4 @@ python -m scripts.generate_team_set --runtime-arn YOUR_RUNTIME_ARN
 Default inputs: scenarios/pilot/input/scene1-start-masked.png through scene3-start-masked.png, references/afl/richmond/kit.png. Explicit confirmation authorises up to three paid image edits. Results download to scenarios/pilot/output/<run-id>/richmond/ with report.json. These are inspection candidates, not production assets. Never repeat an uncertain run blindly.
 
 Future approved-only export will mirror the verified production repository structure: export/scenarios/afl-grand-final-winning-kick/v1/teams/<team>/scene1-start-masked.png (and scene2/scene3). Human approval and verified 1080x1920 compatibility are required before export; manual CMD robocopy preview (/L) and copy into the production checkout are separate from agent generation. No automatic commit or publication. Production repository is unchanged.
+

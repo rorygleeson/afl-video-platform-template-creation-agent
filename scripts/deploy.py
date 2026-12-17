@@ -27,7 +27,7 @@ def build():
                     str(ROOT / "lambda/image_editor/requirements.txt")], check=True)
     shutil.copy2(ROOT / "lambda/image_editor/handler.py", stage / "handler.py")
     (stage / "tools").mkdir(exist_ok=True)
-    for name in ("__init__.py", "s3_storage.py", "openai_editor.py"):
+    for name in ("__init__.py", "s3_storage.py", "openai_editor.py", "scenario_config.py"):
         shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
     dest = ROOT / "dist" / "image-editor.zip"
     dest.parent.mkdir(exist_ok=True)
@@ -108,3 +108,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

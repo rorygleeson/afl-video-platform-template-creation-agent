@@ -1,0 +1,13 @@
+{
+  "sport": "cricket",
+  "scenario_id": "ashes-winning-six",
+  "version": "1",
+  "generation": "Target the single grey-masked batter; if not unambiguous, do not edit another player. Preserve the batting action and all fielders.",
+  "validation": "Verify the batter is the sole edited player and the batting action is unchanged.",
+  "scenes": [
+    {"id": "scene1", "filename": "scene1.png"},
+    {"id": "scene2", "filename": "scene2.png"},
+    {"id": "scene3", "filename": "scene3.png"},
+    {"id": "scene4", "filename": "scene4.png"}
+  ]
+}

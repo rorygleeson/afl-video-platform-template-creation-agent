@@ -19,7 +19,7 @@ def build():
                     "--abi", "cp312", "--only-binary=:all:", "--target", str(stage),
                     "-r", str(ROOT / "agent/requirements.txt")], check=True)
     for folder, names in {"agent": ("__init__.py", "runtime.py", "strands_agent.py"),
-                          "tools": ("__init__.py", "gateway_client.py")}.items():
+                          "tools": ("__init__.py", "gateway_client.py", "scenario_config.py", "s3_storage.py")}.items():
         (stage / folder).mkdir(exist_ok=True)
         for name in names:
             shutil.copy2(ROOT / folder / name, stage / folder / name)
@@ -58,3 +58,4 @@ def deploy(args):
     s3.upload_file(str(package), bucket, key, ExtraArgs={"ExpectedBucketOwner": account})
     print(f"S3 URI: s3://{bucket}/{key}")
     print("Package uploaded. Create the Runtime in the AWS Console; no Runtime created by this script.")
+

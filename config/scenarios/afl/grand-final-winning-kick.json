@@ -1,0 +1,12 @@
+{
+  "sport": "afl",
+  "scenario_id": "grand-final-winning-kick",
+  "version": "1",
+  "generation": "Preserve the original winning-kick action and every opponent, even where players overlap.",
+  "validation": "Verify the winning-kick action, ball position and opposition remain consistent with the original.",
+  "scenes": [
+    {"id": "scene1", "filename": "scene1-start-masked.png"},
+    {"id": "scene2", "filename": "scene2-start-masked.png"},
+    {"id": "scene3", "filename": "scene3-start-masked.png"}
+  ]
+}
