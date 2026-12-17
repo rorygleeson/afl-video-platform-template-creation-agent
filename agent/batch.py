@@ -3,7 +3,7 @@ import uuid
 import time
 from agent.events import event
 from tools.scenario_config import (
-    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest, ATTEMPTS,
+    load_config_from, storage_id, identifier, digest, MAX_SCENES, configured_manifest, ATTEMPTS, MAX_REVIEW_CALLS,
 )
 from tools.master_assets import pin_png, pin_json
 from agent.preparation import CONFIG_PREFIX
@@ -81,6 +81,7 @@ def prepare_batch(s3, store, bucket, payload, persist):
              "scenario_id": scenario, "scenario_name": name, "teams": teams,
              "runs": runs, "scenes": scene_meta, "initial_edits": len(teams)*len(scenes),
              "max_paid_edits": len(teams)*len(scenes)*len(ATTEMPTS),
+             "max_paid_reviews": len(teams)*len(scenes)*len(ATTEMPTS)*MAX_REVIEW_CALLS,
              "config_versions": versions, "master_assets": [*originals.values(), *kits.values()]}
     if persist:
         for team in teams:
@@ -107,6 +108,7 @@ def validate_batch(store, scenario, batch_id):
             or not 1 <= len(scene_ids) <= MAX_SCENES
             or len(teams) * len(scene_ids) != batch["initial_edits"]
             or batch["max_paid_edits"] != batch["initial_edits"] * len(ATTEMPTS)
+            or batch["max_paid_reviews"] != batch["max_paid_edits"] * MAX_REVIEW_CALLS
             or batch["initial_edits"] > MAX_BATCH_EDITS):
         raise ValueError("Invalid batch scope")
     for team in teams:

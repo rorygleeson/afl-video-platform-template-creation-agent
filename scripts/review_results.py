@@ -72,17 +72,24 @@ def collect_scene(s3, bucket, prefix, expected_prompt):
 def usage_summary(results, fields=("input_tokens", "output_tokens", "total_tokens")):
     generation = dict.fromkeys(fields, 0)
     review = dict.fromkeys(("inputTokens", "outputTokens", "totalTokens"), 0)
-    known_generation = known_review = 0
+    known_generation = known_review = known_review_calls = 0
     for result in (attempt for scene in results for attempt in (scene["attempts"].values() if "attempts" in scene else [scene])):
         usage = result.get("usage") or {}
         if all(type(usage.get(k)) is int for k in generation):
             known_generation += 1
             for k in generation:
                 generation[k] += usage[k]
-        usage = result.get("validation", {}).get("usage") or {}
+        validation = result.get("validation", {})
+        usage = validation.get("usage") or {}
+        calls = validation.get("review_calls")
+        if isinstance(calls, list):
+            known_review_calls += sum(all(type((call.get("usage") or {}).get(k)) is int for k in review) for call in calls)
+        elif all(type(usage.get(k)) is int for k in review):
+            known_review_calls += 1
         if all(type(usage.get(k)) is int for k in review):
             known_review += 1
             for k in review:
                 review[k] += usage[k]
     return {"openai_known_usage": generation, "openai_attempts_with_known_usage": known_generation,
-            "bedrock_known_usage": review, "bedrock_attempts_with_known_usage": known_review}
+            "bedrock_known_usage": review, "bedrock_attempts_with_known_usage": known_review,
+            "bedrock_calls_with_known_usage": known_review_calls}

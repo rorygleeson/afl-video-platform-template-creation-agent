@@ -6,6 +6,36 @@ from pathlib import Path
 
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 ATTEMPTS = ("attempt-1", "attempt-2", "attempt-3")
+MAX_REVIEW_CALLS = 2
+REVIEW_POLICY_VERSION = 2
+# Only these trusted instructions reach the editor; model prose is review metadata.
+CORRECTION_RECIPES = {
+    "TOP_DESIGN": "Match the target player's allowed upper garment colours, pattern and visible design, including sash orientation/width relative to the body where applicable.",
+    "BOTTOM_DESIGN": "Match the target player's allowed lower garment colours and visible seam/stripe design without changing pose or inventing hidden details.",
+    "SOCK_DESIGN": "Match the AFL grey-masked player's socks to the reference colours and pattern; preserve length, fit, occlusions and boots.",
+    "TARGET_PRESERVATION": "Apply the allowed kit edit only to the identified target; preserve the original target mask, skin, body, pose, boots and all non-authorised clothing.",
+    "OTHER_PLAYER_PRESERVATION": "Restore and preserve all other people exactly as in the original, including their clothing, pose and occlusions.",
+    "SCENE_PRESERVATION": "Preserve original objects, ball, scene, background, camera, lighting, framing and composition.",
+    "UNWANTED_MARKS": "Do not introduce logos, crests, sponsor or manufacturer marks, or text on edited garments."
+}
+
+
+def correction_codes_for(sport, snapshot):
+    codes = list(CORRECTION_RECIPES)
+    # Historical and non-AFL prompt snapshots do not authorise sock changes.
+    if sport != "afl" or not snapshot["sport"]["version"].isdigit() or int(snapshot["sport"]["version"]) < 2:
+        codes.remove("SOCK_DESIGN")
+    return codes
+
+
+def correction_prompt(codes, sport, snapshot):
+    allowed = correction_codes_for(sport, snapshot)
+    if (not isinstance(codes, list) or not codes or any(not isinstance(c, str) or c not in allowed for c in codes)
+            or len(set(codes)) != len(codes)):
+        raise ValueError("Invalid or unauthorised correction codes")
+    return "\n".join(CORRECTION_RECIPES[c] for c in codes)
+
+
 MAX_SCENES = 4  # Bounded synchronous invocation; split larger scenarios into batches.
 
 

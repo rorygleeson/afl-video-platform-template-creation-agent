@@ -322,7 +322,7 @@ without an authoritative successful batch-result.json. A full 18-team batch is
 not guaranteed to finish within one session; inspect the saved checkpoint before
 choosing any remaining work.
 The SDK background task lifecycle is described in [AWS Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html).
-Real AWS integration of the new background worker, Claude validation and corrections is still pending; do not authorise the full AFL batch (54 initial edits, 162 maximum edits and up to 162 Claude reviews) until the one-team and background batch paths have passed cloud tests.
+Real AWS integration of the new background worker, Claude validation and corrections is still pending; do not authorise the full AFL batch (54 initial edits, 162 maximum edits and up to 324 Claude calls including response-format retries) until the one-team and background batch paths have passed cloud tests.
 
 ### Claude visual validation — Runtime
 
@@ -345,8 +345,8 @@ automatic duplicate Claude submissions; the result is independently saved as
 validation.json beside the original attempt result. A Claude PASS is never human
 approval or proof of production image dimensions.
 
-New manifests authorise a maximum of three paid edits and three Claude reviews per
-scene (one initial edit and up to two targeted corrections). Existing one-attempt
+New manifests authorise a maximum of three paid edits and three candidate reviews per
+scene (one initial edit and up to two targeted corrections). Each candidate review can make at most two Claude calls if an explicit response is malformed. Existing one-attempt
 manifests keep their original allowance. After all initial edits are generated and
 reviewed, Runtime corrects only scenes with a definite FAIL, then reviews each
 new candidate. Passing scenes are not edited again. The Lambda independently
@@ -361,11 +361,41 @@ verdict stops further correction spending; an exhausted FAIL also blocks the nex
 team. Only a team with all PASS verdicts advances. The local report selects the latest
 attempt for each scene, includes all attempt histories and sums known usage from every
 attempt, not just passing candidates. The progress display identifies the attempt
-number and Claude/OpenAI phase. The one-team maximum is nine edits and nine reviews;
-the full AFL maximum is 162 each. These are upper bounds, not expected usage.
+number and Claude/OpenAI phase. The one-team maximum is nine edits and nine candidate reviews (up to 18 Claude calls);
+the full AFL maximum is 162 edits and 162 candidate reviews (up to 324 Claude calls, including one format retry per review). These are upper bounds, not expected usage.
 Do not automatically resume or resubmit uncertain runs. Both single and all-team
 launches use the tracked background task; live timeout and batch lifecycle
 behaviour must be tested before the full rollout.
+
+#### Richmond live test and review policy v2 (17 December 2026)
+
+Batch `225db6a7e74044649ecaefd3e4f1911e` confirmed the background workflow,
+five OpenAI edits and five Claude calls. The original blue/white socks were
+visibly wrong for Richmond. The earlier generation prompts incorrectly preserved
+socks; Claude also requested prohibited branding and treated obscured details too
+strictly. A malformed response stopped the batch. Existing candidates and all
+historical records remain unchanged.
+
+Prompt versions 2 (global, AFL, Spectacular Mark) now require a matching
+guernsey, shorts **and socks**, preserving boots, mask, poses, opponents and
+scene. No newly introduced logos/crests/branding/text; only assess material visible
+differences, not obscured detail or a fixed camera-relative sash orientation.
+Cricket garment scope is unchanged.
+
+Runtime requests Bedrock Converse JSON-schema structured output and checks
+verdict semantics locally. A returned invalid/truncated response permits one
+additional Claude-only call against the same version-pinned candidate. A valid
+NEEDS_REVIEW or uncertain API/transport error is not retried; no new image is
+generated on a format error. Per-call claims/results and aggregate known token
+usage are retained in S3. The model's correction prose is audit information
+only: Lambda accepts only authorised correction codes and builds instructions
+from fixed recipes; the original prompt still takes precedence. The underlying
+image editor is generative and preservation needs visual confirmation.
+
+The Runtime/Lambda compatibility probe checks review policy version 2.
+Redeploy both components, then sync the updated prompt JSONs to S3 before a new
+run. Do not reuse the old batch for paid generation. Structured output support
+and correction accuracy still require a live test.
 
 #### Logging and visibility
 
@@ -403,7 +433,7 @@ No IAM change was made automatically.
 
 ## Purpose
 
-For each new video scenario, three default reference images are supplied. The agent creates a version of each image for every AFL team, adapting only the grey-masked user's guernsey and shorts to match approved team colours and kit references; all other players, socks and boots must remain unchanged. The original pose, composition, background, camera angle, lighting and head mask should remain unchanged.
+For each new video scenario, three default reference images are supplied. The agent creates a version of each image for every AFL team, adapting only the grey-masked user's guernsey, shorts and socks to match approved team colours and kit references; all other players and the target's boots must remain unchanged. The original pose, composition, background, camera angle, lighting and head mask should remain unchanged.
 
 A complete AFL scenario targets **54 team-specific templates (18 teams × 3 images)**. The default images and existing approved team references remain unchanged.
 
@@ -515,7 +545,7 @@ The Strands agent uses Claude for reasoning and visual quality assessment, and i
 
 Claude receives the original default image, the relevant approved team reference and the generated candidate. The review checks:
 
-- **Team identity:** the grey-masked player's guernsey colours, pattern and shorts match the approved kit; socks and boots remain as in the original.
+- **Team identity:** the grey-masked player's guernsey colours, pattern, shorts and socks match the approved kit; boots remain as in the original.
 - **Target isolation:** only the grey-masked player's jersey and shorts change, regardless of original team colour or position. All opponents and background players, including overlapping players, remain unchanged.
 - **Branding:** no new logos, club crests, sponsor marks, manufacturer branding or text on edited garments.
 - **Scene integrity:** pose, framing, background, lighting, ball, goalposts and other existing elements are preserved.
@@ -612,7 +642,7 @@ Use an image-capable Claude model via Amazon Bedrock (Converse or the Strands Be
 
 First verify Bedrock model access using a small Boto3 Converse request from the laptop; inference executes in Bedrock and requires no Strands or local model. Build the validator for the Runtime package and test its actual structured verdicts through the deployed Runtime in step 7. Planned command: `python -m scripts.smoke_test validation --team richmond --scene scene1` (invokes deployed Runtime validation using a developer-only test operation; no OpenAI regeneration).
 
-Test approved examples and known-bad examples (wrong sash, wrong shorts, altered mask, edited opponent, changed socks or boots, extra ball, changed background and ambiguous kit). Record expected and actual verdicts; improve instructions before scaling. PASS is not human approval.
+Test approved examples and known-bad examples (wrong sash, wrong shorts, altered mask, edited opponent, wrong team socks or altered boots, extra ball, changed background and ambiguous kit). Record expected and actual verdicts; improve instructions before scaling. PASS is not human approval.
 
 ### 5. Write the Strands agent source for Runtime
 
@@ -961,7 +991,7 @@ Gateway and Lambda MCP target are Ready in the console; Runtime IAM role and inl
 
 ### Image editing constraints — masked user only
 
-The Lambda's BASE_PROMPT is the mandatory editing instruction. The first image is the original scene; subsequent images (including kit.png) supply approved team colours and garment design. Identify the user by their solid grey masked head, never by their original jersey colour or position. Change only their jersey and shorts; preserve socks, boots, head mask, body, pose, occlusions, all other players and all scene elements. Do not introduce branding or logos on edited garments. Existing non-target content is preserved. Additional Runtime correction instructions must not override these constraints. Claude validation will check the same rules once implemented. Prompt-based preservation is not a pixel-level guarantee; ambiguous targets and unwanted changes must be rejected during validation/review. The revised prompt was redeployed and a direct Lambda smoke test returned SUCCESS; visual preservation still needs review; no IAM, Gateway or MCP schema changes are needed.
+Historical smoke-test milestone: the Lambda's BASE_PROMPT was the legacy editing instruction. The current configured workflow uses the versioned prompt layers instead.  The first image is the original scene; subsequent images (including kit.png) supply approved team colours and garment design. Identify the user by their solid grey masked head, never by their original jersey colour or position. Change only their jersey and shorts; preserve socks, boots, head mask, body, pose, occlusions, all other players and all scene elements. Do not introduce branding or logos on edited garments. Existing non-target content is preserved. Additional Runtime correction instructions must not override these constraints. Claude validation will check the same rules once implemented. Prompt-based preservation is not a pixel-level guarantee; ambiguous targets and unwanted changes must be rejected during validation/review. The revised prompt was redeployed and a direct Lambda smoke test returned SUCCESS; visual preservation still needs review; no IAM, Gateway or MCP schema changes are needed.
 
 ## Verified Runtime connectivity — 16 December 2026
 

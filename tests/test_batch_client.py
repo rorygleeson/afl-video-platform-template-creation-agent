@@ -13,7 +13,7 @@ class BatchClientTests(unittest.TestCase):
         return {"status": "READY", "batch_id": "a"*32, "sport": "afl",
                 "scenario_id": "afl--spectacular-mark", "teams": ["richmond"],
                 "scenes": [{"id": "scene1", "filename": "scene1.png"}],
-                "initial_edits": 1, "max_paid_edits": 3}
+                "initial_edits": 1, "max_paid_edits": 3, "max_paid_reviews": 6}
 
     def args(self, **kwargs):
         return types.SimpleNamespace(**{**dict(team="richmond", all_teams=False,

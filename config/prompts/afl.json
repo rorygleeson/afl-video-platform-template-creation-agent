@@ -1,5 +1,5 @@
 {
-  "version": "1",
-  "generation": "Identify the single user by their solid grey masked head, regardless of jersey colour, position or prominence. Change only the user's guernsey and shorts to match the kit colours, pattern, sash orientation and shorts design. Preserve the user's socks and boots and all other players, including overlapping opponents. Preserve the football, goalposts, crowd, stadium and field.",
-  "validation": "Check guernsey colours, pattern, sash orientation and shorts against the kit. Verify socks, boots, grey head mask, other players, football, goalposts, crowd and field remain unchanged."
+  "version": "2",
+  "generation": "Identify the single user by their solid grey masked head, regardless of jersey colour, position or prominence. Change ONLY that player\u2019s guernsey, shorts and socks to match the team reference colours and visible designs. Replace all old sock colours and patterns with the corresponding reference sock design, preserving sock length, fit and occlusion. Preserve boots, head mask, skin, pose, limbs and every other player. Preserve football, goals, crowd, field and framing. Match the sash relative to the player\u2019s body and visible perspective, not a fixed image diagonal.",
+  "validation": "Check the grey-masked player\u2019s visible guernsey, shorts AND socks against the kit colours and pattern. Old team-coloured socks are a material FAIL. Verify sash direction relative to the player\u2019s body, accounting for perspective, rotation and occlusion; only fail a plainly wrong visible sash. Check shorts stripe only where actually visible. Do not require branding. Boots, grey mask, other players and all scene elements must remain unchanged."
 }

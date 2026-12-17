@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import time
-from tools.scenario_config import identifier, ATTEMPTS, MAX_SCENES
+from tools.scenario_config import identifier, ATTEMPTS, MAX_SCENES, MAX_REVIEW_CALLS
 from scripts.review_results import collect_scene, latest_scene_status, usage_summary
 
 POLL_SECONDS = 10
@@ -20,7 +20,7 @@ def list_keys(s3, bucket, prefix):
         Bucket=bucket, Prefix=prefix) for obj in page.get("Contents", [])}
 
 
-def validate_response(batch, scenario, sport, expected=None, team=None):
+def validate_response(batch, scenario, sport, expected=None, team=None, *, historical=False):
     teams = batch["teams"]
     scenes = batch["scenes"]
     if (batch["scenario_id"] != scenario or batch["sport"] != sport or not teams
@@ -29,6 +29,7 @@ def validate_response(batch, scenario, sport, expected=None, team=None):
             or (team is not None and teams != [team])
             or batch["initial_edits"] != len(teams)*len(scenes)
             or batch["max_paid_edits"] != batch["initial_edits"]*len(ATTEMPTS)
+            or (not historical and batch.get("max_paid_reviews") != batch["max_paid_edits"]*MAX_REVIEW_CALLS)
             or (expected is not None and len(teams) != expected)):
         raise ValueError("Runtime returned invalid batch scope")
     for team in teams:
@@ -125,7 +126,7 @@ def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
         if not re.fullmatch("[0-9a-f]{32}", args.batch_id):
             raise ValueError("Invalid batch ID")
         batch = read_json(s3, bucket, f"scenarios/{scenario}/runs/{args.batch_id}/batch.json")
-        validate_response(batch, scenario, args.sport, team=args.team)
+        validate_response(batch, scenario, args.sport, team=args.team, historical=True)
         if batch.get("batch_id") != args.batch_id:
             raise ValueError("Batch identity mismatch")
         monitor(s3, bucket, scenario, scenario_dir, batch)
@@ -151,7 +152,7 @@ def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
         print(f"Verified by Runtime: {asset['key']} (version {asset['version_id']})")
     print(f"Teams: {', '.join(batch['teams'])}")
     print(f"{len(batch['teams'])} teams × {len(batch['scenes'])} scenes = {batch['initial_edits']} initial edits; maximum {batch['max_paid_edits']} paid edits including corrections.")
-    print(f"Up to {batch['max_paid_edits']} additional paid Claude reviews.")
+    print(f"Up to {batch['max_paid_reviews']} paid Claude calls (one response-format retry per candidate at most).")
     if args.check_assets:
         print("Runtime check complete. No writes or generation.")
         return

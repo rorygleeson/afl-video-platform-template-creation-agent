@@ -7,7 +7,7 @@ import re
 import boto3
 from tools.s3_storage import Storage
 from tools.openai_editor import edit
-from tools.scenario_config import configured_manifest, prompts, ATTEMPTS, digest
+from tools.scenario_config import configured_manifest, prompts, ATTEMPTS, digest, correction_prompt, REVIEW_POLICY_VERSION
 
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 BASE_PROMPT = (
@@ -66,7 +66,7 @@ def handler(event, context):
     elif manifest.get("schema_version") is not None or scenario not in ("pilot", "smoke-test"):
         raise ValueError("Unsupported manifest schema or legacy scenario")
     if attempt == "config-probe" and manifest.get("schema_version") == 2:
-        return {"status": "CONFIG_READY", "schema_version": 2, "max_attempts": len(ATTEMPTS)}
+        return {"status": "CONFIG_READY", "schema_version": 2, "max_attempts": len(ATTEMPTS), "review_policy": REVIEW_POLICY_VERSION}
     if attempt not in work["allowed_attempts"]:
         raise ValueError("Attempt not authorised")
     instructions = event.get("editing_instructions", "")
@@ -93,11 +93,16 @@ def handler(event, context):
                 or not review.get("issues") or not isinstance(correction, str)
                 or not correction.strip() or len(correction) > 4000):
             raise ValueError("Correction requires a matching failed visual review")
+        codes = review.get("correction_codes")
+        if review.get("review_policy") != REVIEW_POLICY_VERSION:
+            raise ValueError("Incompatible review policy")
+        trusted = correction_prompt(codes, sport, work["prompt_layers"])
         correction_source = {"attempt_id": previous, "candidate": candidate,
-                             "instructions_sha256": digest(correction)}
+                             "correction_codes": codes, "instructions_sha256": digest(trusted),
+                             "review_feedback_sha256": digest(correction)}
         instructions = ("Correct the following visual findings from the prior candidate. "
                         "Edit the ORIGINAL scene again, not the prior candidate. "
-                        "All original prompt constraints take precedence over these findings.\n" + correction)
+                        "All original prompt constraints take precedence over these findings.\n" + trusted + "\nDo not change anything outside the original allowed garment scope.")
     base = f"{root}/items/{team}/{scene}/attempts/{attempt}"
     result_key = base + "/result.json"
     # Claim first: no second paid request for this identifier.

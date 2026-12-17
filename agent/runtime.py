@@ -6,7 +6,7 @@ import threading
 import time
 import boto3
 from tools.s3_storage import Storage
-from tools.scenario_config import configured_manifest, load_config_from, ATTEMPTS
+from tools.scenario_config import configured_manifest, load_config_from, ATTEMPTS, REVIEW_POLICY_VERSION
 from tools.master_assets import pin_json
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
@@ -41,7 +41,7 @@ def generate_configured_set(payload, *, deadline=None):
     try:
         check = client.generate_team_image({"scenario_id": scenario, "run_id": run,
             "team_id": team, "scene_id": scenes[0], "attempt_id": "config-probe"})
-        if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2, "max_attempts": len(ATTEMPTS)}:
+        if check.get("isError") or json.loads(check["content"][0]["text"]) != {"status": "CONFIG_READY", "schema_version": 2, "max_attempts": len(ATTEMPTS), "review_policy": REVIEW_POLICY_VERSION}:
             raise ValueError("Incompatible Lambda")
     except Exception as exc:
         return {"status": "REJECTED", "reason": "Configured Lambda preflight failed: " + type(exc).__name__}
