@@ -429,6 +429,29 @@ is uncertain, inspect the printed S3 location rather than starting another
 recheck. This update requires Runtime redeployment only; Lambda, Gateway, IAM
 and prompt configuration are unchanged.
 
+#### Fix for contradictory Claude PASS responses
+
+The Richmond scene 1 diagnostic (`2c433a9e5ba246bd9e41d8c593d0f3fe`)
+confirmed Claude twice found no material defect and returned PASS with empty
+issues, but supplied nonempty correction codes and prose. The old response
+schema allowed this contradiction; application validation correctly rejected it.
+
+The reviewer now uses a nested discriminated structured output: PASS contains
+only the verdict; FAIL includes material issues, authorised codes and correction
+instructions; NEEDS_REVIEW includes uncertainty issues without corrections.
+The application still rejects malformed/contradictory responses, and normalises
+valid responses to the existing S3 and Lambda review format. On an eligible
+format retry, Claude receives the specific safe validation reason. The correction
+policy and Runtime/Lambda compatibility version remain unchanged (2).
+
+Deploy only the Runtime (`python -m scripts.deploy runtime`) and update the
+existing Runtime in the console, then repeat the validation-only command above.
+No image regeneration, prompt sync, IAM, Lambda or Gateway updates are required.
+The new structured schema and offline tests do not establish live Bedrock
+acceptance or visual accuracy; verify this with the existing candidate before
+starting another batch. A diagnostic PASS never modifies the original report
+or grants production approval.
+
 #### Logging and visibility
 
 Runtime emits timestamped JSON events to stdout for CloudWatch: batch start/end,
