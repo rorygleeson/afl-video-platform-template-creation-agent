@@ -2,6 +2,7 @@
 import hashlib
 import json
 import struct
+import re
 from tools.scenario_config import (digest, prompts, correction_codes_for, CORRECTION_RECIPES,
                                    MAX_REVIEW_CALLS, REVIEW_POLICY_VERSION)
 from tools.master_assets import PNG_SIGNATURE
@@ -63,40 +64,69 @@ def read_png(store, pointer, prefix):
     return data
 
 
+class ReviewResponseError(ValueError):
+    """A safe, specific application-level validation failure."""
+
+
+def response_text(response):
+    blocks = response["output"]["message"]["content"]
+    return "".join(block["text"] for block in blocks if isinstance(block.get("text"), str)).strip()
+
+
 def parse_verdict(response, allowed_codes=None):
     if allowed_codes is None:
         allowed_codes = list(CORRECTION_RECIPES)
     if response.get("stopReason") != "end_turn":
-        raise ValueError("Model response did not complete normally")
-    blocks = response["output"]["message"]["content"]
-    text = "".join(block["text"] for block in blocks if isinstance(block.get("text"), str)).strip()
+        raise ReviewResponseError("UNEXPECTED_STOP_REASON")
+    text = response_text(response)
     if text.startswith("```json") and text.endswith("```"):
         text = text[7:-3].strip()
     value = json.loads(text)
     if not isinstance(value, dict) or set(value) != {"verdict", "issues", "correction_instructions", "correction_codes"}:
-        raise ValueError("Unexpected verdict structure")
+        raise ReviewResponseError("UNEXPECTED_VERDICT_STRUCTURE")
     verdict, issues, correction = value["verdict"], value["issues"], value["correction_instructions"]
     codes = value["correction_codes"]
-    if (not isinstance(verdict, str) or verdict not in VERDICTS or
-            not isinstance(issues, list) or len(issues) > 20
-            or any(not isinstance(x, str) or not x.strip() or len(x) > 1000 for x in issues)
-            or not isinstance(correction, str) or len(correction) > 4000
-            or not isinstance(codes, list) or any(not isinstance(c, str) or c not in allowed_codes for c in codes)
-            or len(set(codes)) != len(codes)):
-        raise ValueError("Invalid verdict fields")
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
+        raise ReviewResponseError("INVALID_VERDICT")
+    if (not isinstance(issues, list) or len(issues) > 20
+            or any(not isinstance(x, str) or not x.strip() or len(x) > 1000 for x in issues)):
+        raise ReviewResponseError("INVALID_ISSUES")
+    if not isinstance(correction, str) or len(correction) > 4000:
+        raise ReviewResponseError("INVALID_CORRECTION_TEXT")
+    if (not isinstance(codes, list) or any(not isinstance(c, str) or c not in allowed_codes for c in codes)):
+        raise ReviewResponseError("UNAUTHORISED_CORRECTION_CODE")
+    if len(set(codes)) != len(codes):
+        raise ReviewResponseError("DUPLICATE_CORRECTION_CODES")
     if verdict == "PASS" and (issues or correction.strip() or codes):
-        raise ValueError("Contradictory PASS")
+        raise ReviewResponseError("CONTRADICTORY_PASS")
     if verdict != "PASS" and not issues:
-        raise ValueError("Missing failure findings")
+        raise ReviewResponseError("MISSING_FAILURE_FINDINGS")
     if verdict == "FAIL" and (not correction.strip() or not codes):
-        raise ValueError("Missing correction instructions")
+        raise ReviewResponseError("MISSING_CORRECTION_INSTRUCTIONS")
     if verdict == "NEEDS_REVIEW" and (codes or correction.strip()):
-        raise ValueError("Uncertain review cannot authorise corrections")
+        raise ReviewResponseError("UNCERTAIN_REVIEW_HAS_CORRECTIONS")
     return value
 
 
+def response_diagnostic(exc, response):
+    if isinstance(exc, ReviewResponseError):
+        reason = str(exc)
+    elif isinstance(exc, json.JSONDecodeError):
+        reason = "INVALID_JSON"
+    else:
+        reason = "MALFORMED_RESPONSE"
+    # Only model-generated response text, bounded and stored in private run state.
+    # No provider request bodies, exception messages, prompts, images or keys.
+    try:
+        raw = response_text(response)
+    except Exception:
+        raw = ""
+    return {"error_reason": reason, "rejected_response": raw[:8192],
+            "response_truncated": len(raw) > 8192}
+
+
 def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene, work, attempt="attempt-1",
-                       legacy=False):
+                       legacy=False, recheck_id=None):
     base = f"scenarios/{scenario}/runs/{run}/items/{team}/{scene}/attempts/{attempt}"
     result = store.read_json(base + "/result.json")
     if result.get("status") != "SUCCESS" or result.get("candidate_key") != base + "/candidate.png":
@@ -109,9 +139,17 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
     codes = correction_codes_for(sport, work["prompt_layers"])
     schema = output_config(codes)
     fingerprint = digest({"reviewer_system": REVIEW_SYSTEM, "criteria": criteria, "model": model, "schema": schema})
-    record_key = base + "/validation.json"
+    record_base = base
+    if recheck_id is not None:
+        if legacy or not isinstance(recheck_id, str) or not re.fullmatch("[0-9a-f]{32}", recheck_id):
+            raise ValueError("Invalid recheck ID")
+        prior = store.read_json(base + "/validation.json")
+        if prior.get("candidate") != candidate or prior.get("verdict") != "NEEDS_REVIEW":
+            raise ValueError("Recheck requires an existing inconclusive review of the same candidate")
+        record_base = base + "/rechecks/" + recheck_id
+    record_key = record_base + "/validation.json"
     claim = {"candidate": candidate, "validation_prompt_sha256": fingerprint, "model": model}
-    if not store.claim(base + "/validation-request.json", claim):
+    if not store.claim(record_base + "/validation-request.json", claim):
         try:
             existing = store.optional_json(record_key)
         except Exception:
@@ -122,6 +160,7 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
                 "correction_instructions": "", "correction_codes": [], "production_approved": False}
     usage = {}
     review_calls = []
+    last_parse_error = None
     try:
         original = read_png(store, work["original"], f"scenarios/{scenario}/input/")
         refs = [read_png(store, ref, f"references/{sport}/{team}/") for ref in work["references"]]
@@ -138,7 +177,7 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
         for index in range(1, MAX_REVIEW_CALLS + 1):
             # An explicit malformed response permits one new Claude-only call.
             # No retry after transport/API error, blocked response, or valid NEEDS_REVIEW.
-            call_key = base + f"/validation-call-{index}"
+            call_key = record_base + f"/validation-call-{index}"
             if not store.claim(call_key + "-request.json", {"call": index, **claim}):
                 raise RuntimeError("Validation call already claimed")
             response = bedrock.converse(modelId=model, system=[{"text": REVIEW_SYSTEM}],
@@ -152,8 +191,10 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
             try:
                 verdict = parse_verdict(response, codes)
             except (ValueError, TypeError, KeyError) as exc:
+                last_parse_error = exc
                 call["status"] = "INVALID_RESPONSE"
                 call["error_type"] = type(exc).__name__
+                call.update(response_diagnostic(exc, response))
                 review_calls.append(call)
                 store.create_json(call_key + "-result.json", call)
                 if index < MAX_REVIEW_CALLS and response.get("stopReason") in ("end_turn", "max_tokens"):
@@ -165,12 +206,14 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
             store.create_json(call_key + "-result.json", call)
             break
     except Exception as exc:
+        reason = review_calls[-1].get("error_reason") if review_calls and exc is last_parse_error else None
         verdict = {"verdict": "NEEDS_REVIEW",
-                   "issues": [f"Validation unavailable: {type(exc).__name__}"],
+                   "issues": [f"Validation unavailable: {reason or type(exc).__name__}"],
                    "correction_instructions": "", "correction_codes": []}
     record = {**claim, **verdict, "usage": usage or None, "review_calls": review_calls,
               "review_policy": REVIEW_POLICY_VERSION,
               "prompt_layers_sha256": digest(work["prompt_layers"]),
-              "legacy_review": legacy, "production_approved": False}
+              "legacy_review": legacy, "production_approved": False,
+              **({"recheck_id": recheck_id, "diagnostic_only": True} if recheck_id else {})}
     store.create_json(record_key, record)
     return record

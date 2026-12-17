@@ -397,6 +397,38 @@ Redeploy both components, then sync the updated prompt JSONs to S3 before a new
 run. Do not reuse the old batch for paid generation. Structured output support
 and correction accuracy still require a live test.
 
+#### Richmond retest — validation-only diagnostics
+
+Batch `c8e4f4123908475f863023657dbd145d` generated all three images with the
+corrected configuration. Scene 2 and scene 3 passed; scene 1 returned two
+application-level ValueErrors, so the old batch stopped without further
+OpenAI edits. The developer visually inspected the candidates and reported that
+all three looked good. This is not a production approval record.
+
+The diagnostic update records a specific response-validation reason (e.g.
+CONTRADICTORY_PASS, DUPLICATE_CORRECTION_CODES) and bounded rejected model text in
+the private S3 review call record. No provider exception bodies, credentials,
+images or prompts are included. Review rules have not been relaxed.
+
+After deploying the updated Runtime, explicitly re-review the existing
+inconclusive candidate using Claude only (maximum two paid Claude calls, zero
+OpenAI requests). For this Richmond scene, use the child run ID, not batch ID:
+
+```cmd
+python -m scripts.reverify_scene --sport afl --scenario spectacular-mark --team richmond --scene scene1 --run-id 595ccbca94994d369daf08fb2e75b004 --attempt attempt-1 --runtime-arn YOUR_RUNTIME_ARN
+```
+
+The operation uses the old manifest's exact pinned input, kit, prompt snapshot
+and candidate. It only accepts a previously saved NEEDS_REVIEW for the same
+candidate, and a terminal batch if applicable. It writes a separate immutable
+`attempts/<attempt-id>/rechecks/<recheck-id>/validation.json` plus call records.
+The original validation, batch report, candidate and review verdict are not
+overwritten; the diagnostic cannot trigger image correction or production
+approval. A repeat of the same recheck ID does not pay twice. If the response
+is uncertain, inspect the printed S3 location rather than starting another
+recheck. This update requires Runtime redeployment only; Lambda, Gateway, IAM
+and prompt configuration are unchanged.
+
 #### Logging and visibility
 
 Runtime emits timestamped JSON events to stdout for CloudWatch: batch start/end,

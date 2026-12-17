@@ -6,7 +6,7 @@ import threading
 import time
 import boto3
 from tools.s3_storage import Storage
-from tools.scenario_config import configured_manifest, load_config_from, ATTEMPTS, REVIEW_POLICY_VERSION
+from tools.scenario_config import configured_manifest, load_config_from, ATTEMPTS, REVIEW_POLICY_VERSION, identifier
 from tools.master_assets import pin_json
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from agent.strands_agent import probe
@@ -191,6 +191,45 @@ def invoke(payload):
             return {"status": "REJECTED", "reason": reason}
     if operation == "generate_configured_set":
         return generate_configured_set(payload)
+    if operation == "reverify_candidate":
+        # Explicit diagnostic only: never call Gateway, Lambda or OpenAI.
+        run, recheck = payload.get("run_id"), payload.get("recheck_id")
+        scenario, attempt = payload.get("scenario_id"), payload.get("attempt_id")
+        if (not isinstance(run, str) or not re.fullmatch("[0-9a-f]{32}", run)
+                or not isinstance(recheck, str) or not re.fullmatch("[0-9a-f]{32}", recheck)
+                or not isinstance(scenario, str) or not re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", scenario)
+                or attempt not in ATTEMPTS):
+            return {"status": "REJECTED", "reason": "Invalid recheck identifiers"}
+        region = os.environ["WORKSPACE_REGION"]
+        try:
+            team, scene = identifier(payload.get("team_id")), identifier(payload.get("scene_id"))
+            account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+            store = Storage(boto3.client("s3", region_name=region),
+                            f"afl-template-agent-{account}-{region}")
+            root = f"scenarios/{scenario}/runs/{run}"
+            manifest = store.read_json(root + "/manifest.json")
+            sport, scenes = configured_manifest(manifest, scenario, run, team)
+            if scene not in scenes:
+                raise ValueError("Scene not authorised")
+            if manifest.get("batch_id"):
+                batch_id = manifest["batch_id"]
+                if not isinstance(batch_id, str) or not re.fullmatch("[0-9a-f]{32}", batch_id):
+                    raise ValueError("Invalid batch ID")
+                batch_result = store.read_json(f"scenarios/{scenario}/runs/{batch_id}/batch-result.json")
+                if batch_result.get("batch_id") != batch_id or batch_result.get("status") not in ("SUCCESS", "INCOMPLETE", "UNCERTAIN"):
+                    raise ValueError("Original batch not terminal")
+            work = manifest["items"][team][scene]
+            if attempt not in work["allowed_attempts"]:
+                raise ValueError("Attempt not authorised")
+            outcome = validate_candidate(store, bedrock_client(region), os.environ["CLAUDE_MODEL_ID"],
+                           scenario, run, sport, team, scene, work, attempt=attempt, recheck_id=recheck)
+            event("diagnostic_review_finished", scenario_id=scenario, run_id=run, team_id=team,
+                  scene_id=scene, attempt_id=attempt, recheck_id=recheck, verdict=outcome.get("verdict"),
+                  usage=outcome.get("usage"))
+            return {"status": "REVIEWED", "recheck_id": recheck, "result": outcome,
+                    "production_approved": False}
+        except Exception as exc:
+            return {"status": "INCOMPLETE", "recheck_id": recheck, "reason": type(exc).__name__}
     if operation == "validate_pilot":
         run = payload.get("run_id")
         if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run):

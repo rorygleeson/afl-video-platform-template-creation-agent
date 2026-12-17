@@ -437,6 +437,42 @@ class ConfiguredFlowTests(unittest.TestCase):
         self.assertEqual(validation["usage"]["totalTokens"], 24)
         self.assertEqual([c["status"] for c in validation["review_calls"]], ["INVALID_RESPONSE", "VALID"])
 
+    def test_reverify_existing_inconclusive_candidate_without_edits(self):
+        self.setup_run("afl", "spectacular-mark")
+        bad = {"verdict": "PASS", "issues": ["All garments correct"], "correction_instructions": "", "correction_codes": []}
+        passed = {"verdict": "PASS", "issues": [], "correction_instructions": "", "correction_codes": []}
+        responses = iter([bad, bad, passed, passed, passed])
+        def converse(**kwargs):
+            self.reviews.append(kwargs)
+            return {"stopReason": "end_turn", "output": {"message": {"content": [{"text": json.dumps(next(responses))}]}}}
+        self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
+        outcome = self.runtime.invoke(self.payload)
+        self.assertEqual(outcome["status"], "INCOMPLETE")
+        self.assertEqual(len(self.edits), 3)
+        self.assertEqual(len(self.reviews), 4)
+        original = self.root + f"/items/{self.team}/scene1/attempts/attempt-1/validation.json"
+        previous = self.objects[original]
+        self.assertEqual(previous["verdict"], "NEEDS_REVIEW")
+        self.assertIn("CONTRADICTORY_PASS", previous["issues"][0])
+        self.assertEqual(previous["review_calls"][0]["error_reason"], "CONTRADICTORY_PASS")
+        self.assertIn("All garments correct", previous["review_calls"][0]["rejected_response"])
+        gateway_calls = len(self.gateway_calls)
+        payload = {**self.payload, "operation": "reverify_candidate", "scene_id": "scene1",
+                   "attempt_id": "attempt-1", "recheck_id": "c"*32}
+        check = self.runtime.invoke(payload)
+        self.assertEqual(check["status"], "REVIEWED")
+        self.assertEqual(check["result"]["verdict"], "PASS")
+        self.assertEqual(self.objects[original], previous)
+        self.assertEqual(len(self.gateway_calls), gateway_calls)
+        self.assertEqual(len(self.edits), 3)
+        self.assertEqual(len(self.reviews), 5)
+        self.assertEqual(self.runtime.invoke(payload)["result"], check["result"])
+        self.assertEqual(len(self.reviews), 5)
+        self.assertTrue(check["result"]["diagnostic_only"])
+        # Already-passing scene is not eligible for a diagnostic paid call.
+        self.assertEqual(self.runtime.invoke({**payload, "scene_id": "scene2"})["status"], "INCOMPLETE")
+        self.assertEqual(len(self.reviews), 5)
+
     def test_transport_failure_never_retries_review(self):
         self.setup_run("afl", "spectacular-mark")
         def converse(**kwargs):
