@@ -12,6 +12,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from tools.scenario_config import load_config, storage_id, identifier, digest, MAX_SCENES
+from tools.master_assets import master_keys, pin_png
 
 
 def monitor_progress(session, bucket, root, stop, team, scenes):
@@ -50,10 +51,10 @@ def main():
     p.add_argument("--scenario", required=True)
     p.add_argument("--team", required=True)
     p.add_argument("--scene", action="append", help="Select scene(s); repeat for a batch")
-    p.add_argument("--input-dir", type=Path)
-    p.add_argument("--reference", type=Path)
     p.add_argument("--config-dir", type=Path, default=Path("config"))
-    p.add_argument("--plan", action="store_true", help="Validate configuration and inputs without AWS calls")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true", help="Show configuration and expected S3 keys with no AWS calls")
+    mode.add_argument("--check-assets", action="store_true", help="Read and verify S3 master versions; no image edits")
     args = p.parse_args()
     try:
         team = identifier(args.team)
@@ -65,43 +66,43 @@ def main():
     except (ValueError, KeyError, OSError, TypeError) as exc:
         p.error(str(exc))
     scenario_dir = Path("scenarios") / args.sport / args.scenario
-    input_dir = args.input_dir or scenario_dir / "input"
-    reference = args.reference or Path("references") / args.sport / team / "kit.png"
-    originals = {s: input_dir / config[s]["filename"] for s in scenes}
-    for path in [*originals.values(), reference]:
-        if not path.is_file() or path.suffix.lower() != ".png":
-            p.error(f"Missing PNG: {path}")
+    kit_key, original_keys = master_keys(args.sport, scenario, team, config, scenes)
     print(f"Sport {args.sport}; scenario {args.scenario}; team {team}; scenes {', '.join(scenes)}")
-    print(f"Up to {len(scenes)} paid edits; kit {reference}")
+    print(f"Up to {len(scenes)} paid edits; master kit {kit_key}")
+    for key in original_keys.values():
+        print(f"Master scene: {key}")
     if args.plan:
-        print("Plan only. No AWS calls or paid edits.")
+        print("Plan only. S3 availability not checked. No AWS calls or paid edits.")
         return
-    if not args.runtime_arn:
-        p.error("--runtime-arn is required except with --plan")
+    if not args.runtime_arn and not args.check_assets:
+        p.error("--runtime-arn is required for generation")
     session = boto3.Session(region_name=args.region)
     account = session.client("sts").get_caller_identity()["Account"]
     prefix = f"arn:aws:bedrock-agentcore:{args.region}:{account}:runtime/afl_template_agent-"
-    if not args.runtime_arn.startswith(prefix):
+    if args.runtime_arn and not args.runtime_arn.startswith(prefix):
         p.error("Runtime ARN must identify this account's AFL template agent")
     bucket = f"afl-template-agent-{account}-{args.region}"
+    s3 = session.client("s3")
+    try:
+        kit = pin_png(s3, bucket, kit_key)
+        originals = {scene: pin_png(s3, bucket, key) for scene, key in original_keys.items()}
+    except (ValueError, ClientError) as exc:
+        p.error(f"Master asset check failed: {exc}")
+    for asset in [kit, *originals.values()]:
+        print(f"Verified: {asset['key']} (version {asset['version_id']})")
+    if args.check_assets:
+        print("Master assets verified. No generation or writes performed.")
+        return
     run = uuid.uuid4().hex
     root = f"scenarios/{scenario}/runs/{run}"
     print(f"Account {account}; up to {len(scenes)} paid edits; run {run}")
     if input("Proceed? [y/N]: ").strip().lower() != "y":
         return
-    s3 = session.client("s3")
-    def upload(path, key):
-        data = path.read_bytes()
-        response = s3.put_object(Bucket=bucket, Key=key, Body=data,
-                                 ContentType="image/png", IfNoneMatch="*")
-        return {"key": key, "version_id": response["VersionId"],
-                "sha256": hashlib.sha256(data).hexdigest()}
-    kit = upload(reference, f"references/{args.sport}/{team}/runs/{run}/kit.png")
-    items = {s: {"original": upload(path, f"scenarios/{scenario}/input/{run}/{s}.png"),
+    items = {s: {"original": pointer,
                  "references": [kit], "allowed_attempts": ["attempt-1"],
                  "prompt_layers": config[s]["prompt_layers"],
                  "prompt_sha256": digest(config[s]["prompt_layers"])}
-             for s, path in originals.items()}
+             for s, pointer in originals.items()}
     manifest = {"schema_version": 2, "scenario_id": scenario, "scenario_name": args.scenario,
                 "sport": args.sport, "run_id": run, "scene_order": scenes, "items": {team: items}}
     s3.put_object(Bucket=bucket, Key=root + "/manifest.json",

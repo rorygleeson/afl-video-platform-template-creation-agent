@@ -100,10 +100,10 @@ class ConfiguredFlowTests(unittest.TestCase):
             self.objects[key] = data
             return {"key": key, "version_id": "test-version",
                     "sha256": hashlib.sha256(data).hexdigest()}
-        kit = pointer(f"references/{sport}/{self.team}/runs/{self.run}/kit.png", sport.encode())
+        kit = pointer(f"references/{sport}/{self.team}/kit.png", sport.encode())
         work = {}
         for scene, item in config.items():
-            original = pointer(f"scenarios/{self.scenario}/input/{self.run}/{scene}.png", scene.encode())
+            original = pointer(f"scenarios/{self.scenario}/input/master/{item['filename']}", scene.encode())
             work[scene] = {"original": original, "references": [kit], "allowed_attempts": ["attempt-1"],
                            "prompt_layers": item["prompt_layers"], "prompt_sha256": digest(item["prompt_layers"])}
         self.objects[self.root + "/manifest.json"] = {

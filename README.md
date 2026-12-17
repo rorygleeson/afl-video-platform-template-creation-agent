@@ -41,7 +41,7 @@ selects configuration by sport and scenario ID, and selects the kit by team ID.
 
 | What is new? | What do I add or change? |
 |---|---|
-| Another team in an existing sport | references/<sport>/<team>/kit.png only; no prompt JSON change |
+| Another team in an existing sport | Add and upload references/<sport>/<team>/kit.png; no prompt JSON change |
 | Another scenario in an existing sport | One new config/scenarios/<sport>/<scenario>.json plus that scenario's input PNGs |
 | Another sport | One new config/prompts/<sport>.json, its team kits, at least one scenario JSON and corresponding input PNGs; verify IAM reference read access |
 | Another scene within a scenario | Add its id and filename to that scenario's scenes array and add the PNG; optional scene prompt |
@@ -89,7 +89,7 @@ confirmed. Do not manually upload the prompt files or rebuild AWS packages for
 routine config edits. New config JSON can be committed to Git (no secrets or private
 assets); root-level scenarios/ and references/ remain ignored.
 
-Ten offline unit tests include two sports through mocked Runtime/Lambda calls,
+Thirteen offline unit tests include two sports through mocked Runtime/Lambda calls,
 cross-sport reference rejection, adding new scenarios/sports without changing code,
 and prompt checksum verification. Real AWS permissions, MCP calls and image quality
 for this version still need live verification.
@@ -116,8 +116,8 @@ The S3 namespace is intentionally flat at the scenario level to retain the exist
 MCP schema and minimise IAM changes:
 
 ```text
-references/<sport>/<team>/runs/<run-id>/kit.png
-scenarios/<sport>--<scenario>/input/<run-id>/<scene>.png
+references/<sport>/<team>/kit.png
+scenarios/<sport>--<scenario>/input/master/<scene-filename>.png
 scenarios/<sport>--<scenario>/runs/<run-id>/manifest.json
 scenarios/<sport>--<scenario>/runs/<run-id>/items/<team>/<scene>/attempts/attempt-1/
 ```
@@ -129,6 +129,36 @@ references/afl/*, add **only** the new sport prefix (e.g. references/cricket/*) 
 applicable read permissions when onboarding cricket; review the laptop user's access
 as well. Do not grant write access to approved or production assets. No IAM policy
 has been changed as part of this source update.
+
+### Permanent S3 master assets
+
+Upload each team's kit once and each scenario's original PNGs once. The configured
+launcher reads existing master objects and pins the S3 VersionId and SHA-256 from the
+same GET response. It uploads only the run manifest, not duplicate inputs or kits.
+Lambda verifies the exact version and checksum before sending images to OpenAI.
+Any master replacement is a new S3 version; older runs retain their exact references.
+Do not delete prior versions. Legacy smoke tests still use their original upload behavior.
+
+For the active AFL scenario, all 18 master team kits and three Spectacular Mark
+scene images were uploaded to S3 on 17 December 2026:
+
+```cmd
+aws s3 sync references/afl s3://afl-template-agent-134387458447-us-east-1/references/afl/ --region us-east-1
+aws s3 sync scenarios/afl/spectacular-mark/input s3://afl-template-agent-134387458447-us-east-1/scenarios/afl--spectacular-mark/input/master/ --region us-east-1
+```
+
+To verify the selected inputs and kit exist, have real PNG signatures and are
+versioned (read-only AWS calls, no image generation):
+
+```cmd
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --check-assets
+```
+
+`--plan` remains offline: it shows expected S3 keys without validating availability.
+The configured launcher no longer takes local image override flags; upload a new
+master version explicitly when changing a kit or original. No cloud code redeploy
+is needed for this launcher-only change; the previously introduced configured
+Runtime and Lambda update still must be deployed before real generation.
 
 ### Deployment and safe local planning
 
