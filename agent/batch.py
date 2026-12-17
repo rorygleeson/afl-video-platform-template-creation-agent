@@ -1,4 +1,4 @@
-"""Runtime-owned all-team planning and asynchronous, checkpointed generation."""
+"""Runtime-owned single/all-team planning and asynchronous, checkpointed generation."""
 import uuid
 import time
 from agent.events import event
@@ -9,6 +9,8 @@ from tools.master_assets import pin_png, pin_json
 from agent.preparation import CONFIG_PREFIX
 
 MAX_BATCH_EDITS = 60
+# Leave 15 minutes for in-flight work/checkpoints before the microVM 8-hour limit.
+MAX_BATCH_WORK_SECONDS = 7 * 3600 + 45 * 60
 
 
 def discover_teams(s3, bucket, sport):
@@ -26,12 +28,16 @@ def prepare_batch(s3, store, bucket, payload, persist):
     sport = identifier(payload.get("sport"))
     name = identifier(payload.get("scenario"))
     scenario = storage_id(sport, name)
-    if payload.get("all_teams") is not True:
-        raise ValueError("Batch requires all_teams=true")
-    teams = discover_teams(s3, bucket, sport)
+    all_teams, selected = payload.get("all_teams"), payload.get("team_id")
     expected = payload.get("expected_teams")
-    if expected is not None and (type(expected) is not int or expected != len(teams)):
-        raise ValueError(f"Expected {expected} master teams; discovered {len(teams)}")
+    if all_teams is True and selected is None:
+        teams = discover_teams(s3, bucket, sport)
+        if expected is not None and (type(expected) is not int or expected != len(teams)):
+            raise ValueError(f"Expected {expected} master teams; discovered {len(teams)}")
+    elif all_teams in (None, False) and selected is not None and expected is None:
+        teams = [identifier(selected)]
+    else:
+        raise ValueError("Select exactly one team_id or all_teams=true")
     if not teams:
         raise ValueError("No master team kits")
     versions = {}
@@ -75,7 +81,7 @@ def prepare_batch(s3, store, bucket, payload, persist):
              "scenario_id": scenario, "scenario_name": name, "teams": teams,
              "runs": runs, "scenes": scene_meta, "initial_edits": len(teams)*len(scenes),
              "max_paid_edits": len(teams)*len(scenes)*len(ATTEMPTS),
-             "config_versions": versions}
+             "config_versions": versions, "master_assets": [*originals.values(), *kits.values()]}
     if persist:
         for team in teams:
             store.create_json(f"scenarios/{scenario}/runs/{runs[team]}/manifest.json", manifests[team])
@@ -121,31 +127,40 @@ def validate_batch(store, scenario, batch_id):
     return root, batch
 
 
-def execute_batch(store, root, batch, generate):
+def execute_batch(store, root, batch, generate, *, work_seconds=MAX_BATCH_WORK_SECONDS):
     """Called once by the tracked background task; stop on first failed/uncertain child."""
     outcomes = {}
     status = "SUCCESS"
     started = time.monotonic()
+    deadline = started + min(work_seconds, MAX_BATCH_WORK_SECONDS)
+    stop_reason = None
     scope = {"batch_id": batch["batch_id"], "scenario_id": batch["scenario_id"]}
     event("batch_started", **scope, team_count=len(batch["teams"]), max_paid_edits=batch["max_paid_edits"])
     try:
         for team in batch["teams"]:
+            if time.monotonic() >= deadline:
+                status, stop_reason = "INCOMPLETE", "BATCH_TIME_LIMIT"
+                event("batch_time_limit", **scope, team_id=team)
+                break
             store.create_json(f"{root}/progress/{team}-started.json", {"team_id": team})
             event("batch_team_started", **scope, team_id=team, run_id=batch["runs"][team])
             outcome = generate({"operation": "generate_configured_set",
                                 "scenario_id": batch["scenario_id"],
-                                "run_id": batch["runs"][team], "team_id": team})
+                                "run_id": batch["runs"][team], "team_id": team}, deadline=deadline)
             outcomes[team] = outcome
             store.create_json(f"{root}/progress/{team}-result.json", outcome)
             event("batch_team_finished", **scope, team_id=team, run_id=batch["runs"][team], status=outcome.get("status"))
             if outcome.get("status") != "SUCCESS":
                 status = "INCOMPLETE"
+                stop_reason = outcome.get("reason")
                 break
     except Exception as exc:
         status = "UNCERTAIN"
         outcomes["batch_error"] = {"error_type": type(exc).__name__}
     result = {"batch_id": batch["batch_id"], "status": status, "results": outcomes,
               "production_approved": False}
+    if stop_reason:
+        result["reason"] = stop_reason
     store.create_json(root + "/batch-result.json", result)
     event("batch_finished", **scope, status=status, teams_processed=len(outcomes), started=started)
     return result

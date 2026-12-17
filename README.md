@@ -242,14 +242,16 @@ After deploying Runtime and syncing configuration to S3, plan the active scenari
 python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --team richmond --runtime-arn YOUR_RUNTIME_ARN --plan
 ```
 
-Only after reviewing the existing Richmond candidates and deciding to proceed,
-deploy Lambda first, then build/upload Runtime and update the existing Runtime in
+For a coordinated initial deployment, deploy Lambda first, then build/upload Runtime and update the existing Runtime in
 the AWS Console (same settings, role, entry point and environment variables):
 
 ```cmd
 python -m scripts.deploy lambda
 python -m scripts.deploy runtime
 ```
+
+The single-team background scheduling update changes Runtime and the laptop launcher only;
+if the correction-capable Lambda is already deployed, rebuild/redeploy Runtime only.
 
 Verify the DEFAULT endpoint is on the updated version and run the existing health
 and discovery probes. No paid image generation occurs during deployment or planning.
@@ -261,19 +263,21 @@ python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --te
 
 Select another team with --team; the corresponding kit.png is automatically used.
 Runtime defaults to all scenes in the configuration, allows repeated --scene
-arguments to select a subset, and downloads candidates into
-scenarios/<sport>/<scenario>/output/<run-id>/<team> with report.json. It confirms
-paid edit count, displays read-only S3 progress and stops on the first failed or
-uncertain attempt. One team and at most four scenes per invocation are intentionally
-supported in this bounded synchronous iteration; larger scenarios may be divided into
-explicit scene batches. All-team background scheduling is implemented in source (see below). Claude validation and bounded targeted correction are implemented in source; automatic resume, production dimensions and approved export remain future work. Do not blindly repeat uncertain runs.
+arguments to select a subset, and creates a background batch even for one team.
+Both single-team and all-team requests use the same cloud worker, lifecycle and
+S3 checkpoints. The launcher waits only for preparation/start responses, then
+polls S3 progress and downloads candidates. No paid generation is performed on
+the laptop or held open in a synchronous Runtime invocation. The older direct
+configured-set operation is retained for compatibility with historical runs;
+the normal launcher no longer uses it.
 
-### All-team generation — cloud background batch
+### Single-team and all-team generation — cloud background batch
 
-The local client submits one all-team selection to Runtime. Runtime lists only canonical
+The local client submits one team or an all-team selection to Runtime. For all-team
+selection, Runtime lists only canonical
 `references/<sport>/<team>/kit.png` objects (not legacy nested smoke/pilot copies),
 loads S3 configuration, pins shared original image/config versions once, creates
-one immutable child manifest per team and an aggregate batch manifest. A count
+one immutable child manifest per team (including a single-team batch) and an aggregate batch manifest. A count
 guard rejects a missing or unexpected team count. The plan is read-only.
 The user confirms the entire batch once, and the client invokes one background
 start operation. Runtime conditionally claims the batch and uses AgentCore SDK
@@ -299,15 +303,26 @@ edits (180 including corrections) and at most four scenes per team; larger scena
 scene batches. To reattach to an already-started batch without reissuing generation:
 
 ```cmd
-python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --all-teams --batch-id YOUR_BATCH_ID --runtime-arn YOUR_RUNTIME_ARN
+python -m scripts.generate_scenario --sport afl --scenario spectacular-mark --batch-id YOUR_BATCH_ID --runtime-arn YOUR_RUNTIME_ARN
 ```
 
 Interrupting local polling does not stop cloud processing. If Runtime is stopped or
 a start result is uncertain, inspect its S3 records before proceeding; a batch with
 a start record cannot be automatically restarted. Verify the Runtime session maximum
 lifetime and scoped S3 ListBucket/GetObject/PutObject permissions at deployment.
+AgentCore microVM sessions have an eight-hour maximum lifetime. The worker stops
+starting new paid calls after 7 hours 45 minutes by default, retaining a 15-minute
+margin for in-flight work and checkpointing. Set the optional Runtime environment
+variable `BATCH_WORK_SECONDS` to a lower value if the configured lifetime is
+shorter (leave an adequate safety margin). A deadline stop is recorded as
+`INCOMPLETE` / `BATCH_TIME_LIMIT`; no automatic continuation or retry is performed.
+This is a best-effort operational deadline, not a guarantee against sudden
+session termination. A partial or interrupted run is not reported as completed
+without an authoritative successful batch-result.json. A full 18-team batch is
+not guaranteed to finish within one session; inspect the saved checkpoint before
+choosing any remaining work.
 The SDK background task lifecycle is described in [AWS Runtime async tasks](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-long-run.html).
-Real AWS integration, Claude validation and correction testing are still pending; do not authorise the full AFL batch (54 initial edits, 162 maximum edits and up to 162 Claude reviews) until the one-team and background batch paths have passed cloud tests.
+Real AWS integration of the new background worker, Claude validation and corrections is still pending; do not authorise the full AFL batch (54 initial edits, 162 maximum edits and up to 162 Claude reviews) until the one-team and background batch paths have passed cloud tests.
 
 ### Claude visual validation — Runtime
 
@@ -348,8 +363,8 @@ attempt for each scene, includes all attempt histories and sums known usage from
 attempt, not just passing candidates. The progress display identifies the attempt
 number and Claude/OpenAI phase. The one-team maximum is nine edits and nine reviews;
 the full AFL maximum is 162 each. These are upper bounds, not expected usage.
-Do not resume or resubmit uncertain runs. The single-team client's extended timeout
-does not override AWS invocation/session limits; live timeout and batch lifecycle
+Do not automatically resume or resubmit uncertain runs. Both single and all-team
+launches use the tracked background task; live timeout and batch lifecycle
 behaviour must be tested before the full rollout.
 
 #### Logging and visibility

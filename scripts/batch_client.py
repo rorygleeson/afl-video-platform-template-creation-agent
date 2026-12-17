@@ -3,8 +3,7 @@ import hashlib
 import json
 import re
 import time
-from botocore.exceptions import ClientError
-from tools.scenario_config import identifier, ATTEMPTS
+from tools.scenario_config import identifier, ATTEMPTS, MAX_SCENES
 from scripts.review_results import collect_scene, latest_scene_status, usage_summary
 
 POLL_SECONDS = 10
@@ -21,11 +20,13 @@ def list_keys(s3, bucket, prefix):
         Bucket=bucket, Prefix=prefix) for obj in page.get("Contents", [])}
 
 
-def validate_response(batch, scenario, sport, expected=None):
+def validate_response(batch, scenario, sport, expected=None, team=None):
     teams = batch["teams"]
     scenes = batch["scenes"]
     if (batch["scenario_id"] != scenario or batch["sport"] != sport or not teams
-            or len(set(teams)) != len(teams) or not scenes
+            or len(set(teams)) != len(teams) or not 1 <= len(scenes) <= MAX_SCENES
+            or len({s["id"] for s in scenes}) != len(scenes)
+            or (team is not None and teams != [team])
             or batch["initial_edits"] != len(teams)*len(scenes)
             or batch["max_paid_edits"] != batch["initial_edits"]*len(ATTEMPTS)
             or (expected is not None and len(teams) != expected)):
@@ -38,7 +39,7 @@ def validate_response(batch, scenario, sport, expected=None):
             raise ValueError("Invalid scene filename")
 
 
-def download_results(s3, bucket, scenario, scenario_dir, batch):
+def download_results(s3, bucket, scenario, scenario_dir, batch, terminal=None):
     output = scenario_dir / "output" / batch["batch_id"]
     output.mkdir(parents=True, exist_ok=True)
     all_results = {}
@@ -68,11 +69,13 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
                 print(f"Candidate: {path}")
             except Exception as exc:
                 result["download_error"] = type(exc).__name__
-    complete = len(all_results) == batch["initial_edits"] and all(
+    complete = terminal is not None and terminal.get("status") == "SUCCESS" and len(all_results) == batch["initial_edits"] and all(
         result.get("status") == "SUCCESS" and not result.get("download_error")
         and result.get("validation", {}).get("verdict") == "PASS"
         for result in all_results.values())
     report = {"batch_id": batch["batch_id"], "status": "SUCCESS" if complete else "INCOMPLETE",
+              "runtime_status": terminal.get("status") if terminal else "UNCONFIRMED",
+              "runtime_reason": terminal.get("reason") if terminal else None,
               "production_approved": False, "results": all_results}
     report.update(usage_summary(all_results.values()))
     (output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -82,12 +85,19 @@ def download_results(s3, bucket, scenario, scenario_dir, batch):
 def monitor(s3, bucket, scenario, scenario_dir, batch):
     root = f"scenarios/{scenario}/runs/{batch['batch_id']}"
     end = time.monotonic() + MAX_POLL_SECONDS
+    terminal = None
     try:
         while time.monotonic() < end:
             keys = list_keys(s3, bucket, root + "/")
             if root + "/batch-result.json" in keys:
                 result = read_json(s3, bucket, root + "/batch-result.json")
-                print(f"Runtime batch outcome: {result['status']}")
+                if result.get("batch_id") != batch["batch_id"]:
+                    raise ValueError("Batch result identity mismatch")
+                terminal = result
+                print(f"Runtime batch outcome: {result['status']} {result.get('reason') or ''}")
+                break
+            if root + "/batch-start.json" not in keys:
+                print("No batch start record; no generation confirmed. Inspect before proceeding.")
                 break
             finished = [team for team in batch["teams"] if f"{root}/progress/{team}-result.json" in keys]
             active = [team for team in batch["teams"] if f"{root}/progress/{team}-started.json" in keys and team not in finished]
@@ -105,8 +115,8 @@ def monitor(s3, bucket, scenario, scenario_dir, batch):
         print("Local polling stopped. Runtime may still be working.")
     except Exception as exc:
         print(f"Polling unavailable: {type(exc).__name__}; Runtime unchanged.")
-    print(f"Reattach without generating: --all-teams --batch-id {batch['batch_id']}")
-    download_results(s3, bucket, scenario, scenario_dir, batch)
+    print(f"Reattach without generating: --batch-id {batch['batch_id']}")
+    download_results(s3, bucket, scenario, scenario_dir, batch, terminal)
 
 
 def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
@@ -115,20 +125,30 @@ def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
         if not re.fullmatch("[0-9a-f]{32}", args.batch_id):
             raise ValueError("Invalid batch ID")
         batch = read_json(s3, bucket, f"scenarios/{scenario}/runs/{args.batch_id}/batch.json")
-        validate_response(batch, scenario, args.sport)
+        validate_response(batch, scenario, args.sport, team=args.team)
+        if batch.get("batch_id") != args.batch_id:
+            raise ValueError("Batch identity mismatch")
         monitor(s3, bucket, scenario, scenario_dir, batch)
         return
     selection = {"operation": "check_batch" if args.check_assets else "prepare_batch",
-                 "sport": args.sport, "scenario": args.scenario, "all_teams": True}
+                 "sport": args.sport, "scenario": args.scenario}
+    if args.team:
+        selection["team_id"] = args.team
+    else:
+        selection["all_teams"] = True
     if args.expected_teams is not None:
         selection["expected_teams"] = args.expected_teams
     if args.scene:
         selection["scenes"] = args.scene
-    print("Runtime is discovering all teams and preparing the S3 worklist.", flush=True)
+    print("Runtime is checking selected teams and preparing the S3 worklist.", flush=True)
     batch = invoke(selection)
     if batch.get("status") != ("CHECKED" if args.check_assets else "READY"):
         raise ValueError(f"Runtime rejected batch: {batch}")
-    validate_response(batch, scenario, args.sport, args.expected_teams)
+    validate_response(batch, scenario, args.sport, args.expected_teams, team=args.team)
+    if args.scene and [s["id"] for s in batch["scenes"]] != args.scene:
+        raise ValueError("Runtime returned unexpected scenes")
+    for asset in batch.get("master_assets", []):
+        print(f"Verified by Runtime: {asset['key']} (version {asset['version_id']})")
     print(f"Teams: {', '.join(batch['teams'])}")
     print(f"{len(batch['teams'])} teams × {len(batch['scenes'])} scenes = {batch['initial_edits']} initial edits; maximum {batch['max_paid_edits']} paid edits including corrections.")
     print(f"Up to {batch['max_paid_edits']} additional paid Claude reviews.")
@@ -146,9 +166,9 @@ def run_batch(args, invoke, session, bucket, scenario, scenario_dir):
         result = invoke({"operation": "start_batch", "scenario_id": scenario, "batch_id": batch_id})
         print(f"Runtime start: {result}")
     except Exception as exc:
-        print(f"Runtime start uncertain ({type(exc).__name__}). Do not repeat. Reattach with --all-teams --batch-id {batch_id}")
+        print(f"Runtime start uncertain ({type(exc).__name__}). Do not repeat. Reattach with --batch-id {batch_id}")
         return
-    if result.get("status") not in ("STARTED", "ALREADY_STARTED"):
+    if result.get("status") not in ("STARTED", "ALREADY_STARTED") or result.get("batch_id") != batch_id:
         print(f"Batch not confirmed started. Inspect S3 before retrying: {batch_id}")
         return
     monitor(s3, bucket, scenario, scenario_dir, batch)

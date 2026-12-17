@@ -13,12 +13,12 @@ from agent.strands_agent import probe
 from agent.preparation import prepare, CONFIG_PREFIX
 from agent.validator import validate_candidate, bedrock_client
 from agent.events import event
-from agent.batch import prepare_batch, validate_batch, execute_batch
+from agent.batch import prepare_batch, validate_batch, execute_batch, MAX_BATCH_WORK_SECONDS
 from tools.gateway_client import GatewayClient
 
 app = BedrockAgentCoreApp()
 
-def generate_configured_set(payload):
+def generate_configured_set(payload, *, deadline=None):
     operation = "generate_configured_set"
     run = payload.get("run_id")
     scenario = payload.get("scenario_id")
@@ -33,6 +33,8 @@ def generate_configured_set(payload):
         store = Storage(boto3.client("s3", region_name=region), bucket)
         manifest = store.read_json(f"scenarios/{scenario}/runs/{run}/manifest.json")
         _, scenes = configured_manifest(manifest, scenario, run, team)
+        if manifest.get("batch_id") and deadline is None:
+            raise ValueError("Batch child must be executed by the background worker")
     except Exception as exc:
         return {"status": "REJECTED", "reason": type(exc).__name__}
     client = GatewayClient(os.environ["GATEWAY_URL"], region)
@@ -82,23 +84,31 @@ def generate_configured_set(payload):
               verdict=verification.get("verdict"), issue_count=len(verification.get("issues", [])),
               started=started, usage=verification.get("usage"))
 
-    def finish():
+    def time_available():
+        return deadline is None or time.monotonic() < deadline
+
+    def finish(reason=None):
         counts = {verdict: sum(r.get("validation", {}).get("verdict") == verdict for r in results.values())
                   for verdict in ("PASS", "FAIL", "NEEDS_REVIEW")}
         status = "SUCCESS" if counts["PASS"] == len(scenes) else "INCOMPLETE"
         event("team_finished", **scope, status=status, **counts, started=team_started)
         return {"status": status, "operation": operation, "run_id": run,
+                **({"reason": reason} if reason else {}),
                 "results": {scene: {**result, "attempts": history[scene]} for scene, result in results.items()},
                 "review_counts": counts}
 
     event("team_generation_started", **scope, scene_count=len(scenes))
     for scene in scenes:
+        if not time_available():
+            return finish("BATCH_TIME_LIMIT")
         if not generate(scene, ATTEMPTS[0]):
             return finish()
     event("team_generation_finished", **scope, scene_count=len(scenes), started=team_started)
     review_started = time.monotonic()
     event("team_review_started", **scope, scene_count=len(scenes))
     for scene in scenes:
+        if not time_available():
+            return finish("BATCH_TIME_LIMIT")
         review(scene, ATTEMPTS[0])
     event("team_review_finished", **scope, started=review_started)
 
@@ -111,9 +121,13 @@ def generate_configured_set(payload):
             if (results[scene].get("validation", {}).get("verdict") != "FAIL"
                     or attempt not in work["allowed_attempts"]):
                 continue
+            if not time_available():
+                return finish("BATCH_TIME_LIMIT")
             event("image_correction_started", **scope, scene_id=scene, attempt_id=attempt)
             if not generate(scene, attempt):
                 return finish()
+            if not time_available():
+                return finish("BATCH_TIME_LIMIT")
             review(scene, attempt)
             if results[scene]["validation"].get("verdict") == "NEEDS_REVIEW":
                 return finish()
@@ -139,13 +153,16 @@ def invoke(payload):
             if operation != "start_batch":
                 return prepare_batch(s3, store, bucket, payload, persist=operation == "prepare_batch")
             root, batch = validate_batch(store, payload.get("scenario_id"), payload.get("batch_id"))
+            work_seconds = int(os.environ.get("BATCH_WORK_SECONDS", str(MAX_BATCH_WORK_SECONDS)))
+            if not 1 <= work_seconds <= MAX_BATCH_WORK_SECONDS:
+                raise ValueError("Invalid BATCH_WORK_SECONDS")
             if not store.claim(root + "/batch-start.json", {"batch_id": batch["batch_id"]}):
                 return {"status": "ALREADY_STARTED", "batch_id": batch["batch_id"]}
             # Track background work while the invocation returns promptly.
             task_id = app.add_async_task("template_batch")
             def worker():
                 try:
-                    execute_batch(store, root, batch, generate_configured_set)
+                    execute_batch(store, root, batch, generate_configured_set, work_seconds=work_seconds)
                 finally:
                     app.complete_async_task(task_id)
             try:

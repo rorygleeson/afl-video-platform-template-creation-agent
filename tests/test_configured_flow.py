@@ -242,6 +242,67 @@ class ConfiguredFlowTests(unittest.TestCase):
         result = self.objects[f"scenarios/{planned['scenario_id']}/runs/{batch_id}/batch-result.json"]
         self.assertEqual(result["status"], "SUCCESS")
 
+    def test_one_team_uses_same_background_worker_and_never_starts_other_team(self):
+        self.seed_batch()
+        selection = {"sport": "afl", "scenario": "spectacular-mark", "team_id": "richmond"}
+        before = set(self.objects)
+        check = self.runtime.invoke(dict(selection, operation="check_batch"))
+        self.assertEqual(check["teams"], ["richmond"])
+        self.assertEqual(check["initial_edits"], 3)
+        self.assertEqual(check["max_paid_edits"], 9)
+        self.assertEqual(set(self.objects), before)
+        planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
+        self.assertEqual(set(planned["runs"]), {"richmond"})
+        self.assertEqual(len(planned["master_assets"]), 4)
+        self.assertEqual(self.edits, [])
+        queued = []
+        class DeferredThread:
+            def __init__(inner, target, **kw):
+                inner.target = target
+            def start(inner):
+                queued.append(inner.target)
+        start = {"operation": "start_batch", "scenario_id": planned["scenario_id"],
+                 "batch_id": planned["batch_id"]}
+        with patch.object(self.runtime.threading, "Thread", DeferredThread):
+            response = self.runtime.invoke(start)
+            self.assertEqual(response["status"], "STARTED")
+            self.assertEqual(self.edits, [])
+            self.assertEqual(self.runtime.invoke(start)["status"], "ALREADY_STARTED")
+        self.assertEqual(len(queued), 1)
+        queued[0]()
+        self.assertEqual(len(self.edits), 3)
+        self.assertEqual(len(self.reviews), 3)
+        self.assertTrue(all(call["team_id"] == "richmond" for call in self.gateway_calls))
+        root = f"scenarios/{planned['scenario_id']}/runs/{planned['batch_id']}"
+        self.assertEqual(self.objects[root + "/batch-result.json"]["status"], "SUCCESS")
+
+    def test_batch_conflicting_selection_rejected(self):
+        selection = self.seed_batch()
+        result = self.runtime.invoke(dict(selection, operation="prepare_batch", team_id="richmond"))
+        self.assertEqual(result["status"], "REJECTED")
+        self.assertEqual(self.edits, [])
+
+    def test_deadline_stops_without_paid_request(self):
+        self.setup_run("afl", "spectacular-mark")
+        result = self.runtime.generate_configured_set(self.payload, deadline=0)
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertEqual(result["reason"], "BATCH_TIME_LIMIT")
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.reviews, [])
+
+    def test_batch_deadline_has_terminal_checkpoint(self):
+        selection = self.seed_batch()
+        planned = self.runtime.invoke(dict(selection, operation="prepare_batch"))
+        root = f"scenarios/{planned['scenario_id']}/runs/{planned['batch_id']}"
+        store = self.runtime.Storage(None, "fake")
+        result = self.runtime.execute_batch(store, root, planned, self.runtime.generate_configured_set,
+                                            work_seconds=0)
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertEqual(result["reason"], "BATCH_TIME_LIMIT")
+        self.assertEqual(self.objects[root + "/batch-result.json"], result)
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.gateway_calls, [])
+
     def test_afl_full_batch_plans_54_edits_without_generation(self):
         selection = self.seed_batch()
         for team in ("adelaide", "brisbane", "collingwood", "essendon", "fremantle",
