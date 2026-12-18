@@ -12,9 +12,15 @@ from unittest.mock import patch
 
 from tools.scenario_config import digest, load_config, storage_id
 from tools.master_assets import PNG_SIGNATURE
+from PIL import Image
+from functools import lru_cache
 
+@lru_cache(maxsize=128)
 def fake_png(data=b''):
-    return PNG_SIGNATURE + b'\x00\x00\x00\x0dIHDR' + b'\x00\x00\x00\x01' * 2 + data
+    output = io.BytesIO()
+    size = (1024, 1536) if data == b"output" else (1080, 1920)
+    Image.new("RGB", size, tuple(hashlib.sha256(data).digest()[:3])).save(output, format="PNG")
+    return output.getvalue()
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,6 +128,12 @@ class ConfiguredFlowTests(unittest.TestCase):
                     "output": {"message": {"content": [{"text": '{"review":{"verdict":"PASS"}}'}]}},
                     "usage": {"inputTokens": 10, "outputTokens": 5}}
         self.runtime.bedrock_client = lambda region: types.SimpleNamespace(converse=converse)
+
+    def test_candidate_normalization_dimensions(self):
+        data = self.handler.normalize_candidate(fake_png(b"output"))
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertEqual(image.size, (1080, 1920))
+            self.assertEqual(image.format, "PNG")
 
     def setup_run(self, sport, scenario):
         self.scenario = storage_id(sport, scenario)
