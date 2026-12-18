@@ -146,6 +146,7 @@ def handler(event, context):
                                os.environ["IMAGE_SIZE"], os.environ["IMAGE_QUALITY"],
                                original, refs, prompt + "\n" + instructions)
         image = normalize_candidate(image)
+        metadata = {**metadata, "width": 1080, "height": 1920}
         key = base + "/candidate.png"
         saved = store.create(key, image, "image/png")
         result = {"status": "SUCCESS", "attempt_id": attempt,
