@@ -1,6 +1,6 @@
 """One bounded image-edit attempt. Never automatically retry a paid request."""
 from io import BytesIO
-from PIL import Image, ImageOps
+from PIL import Image
 import hashlib
 import json
 import os
@@ -36,8 +36,10 @@ def normalize_candidate(data):
     """Enforce the platform portrait contract without stretching."""
     with Image.open(BytesIO(data)) as source:
         source.load()
-        image = ImageOps.fit(source.convert("RGB"), (1080, 1920),
-                             method=Image.Resampling.LANCZOS)
+        if source.width * 16 != source.height * 9:
+            raise ValueError("Generated image must have native 9:16 aspect ratio")
+        image = source.convert("RGB").resize((1080, 1920),
+                                             resample=Image.Resampling.LANCZOS)
         output = BytesIO()
         image.save(output, format="PNG", optimize=True)
         return output.getvalue()
