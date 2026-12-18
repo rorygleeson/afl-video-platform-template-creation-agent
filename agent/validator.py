@@ -166,7 +166,7 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
     codes = correction_codes_for(sport, work["prompt_layers"])
     schema = output_config(codes)
     fingerprint = digest({"reviewer_system": REVIEW_SYSTEM, "criteria": criteria, "model": model, "schema": schema,
-                          "retry": REVIEW_RETRY})
+                          "retry": REVIEW_RETRY, "candidate_dimensions": [1080, 1920]})
     record_base = base
     if recheck_id is not None:
         if legacy or not isinstance(recheck_id, str) or not re.fullmatch("[0-9a-f]{32}", recheck_id):
@@ -195,6 +195,8 @@ def validate_candidate(store, bedrock, model, scenario, run, sport, team, scene,
         if not 1 <= len(refs) <= 18:
             raise ValueError("Unsupported kit reference count")
         edited = read_png(store, candidate, base + "/")
+        if struct.unpack(">II", edited[16:24]) != (1080, 1920):
+            raise ValueError("Candidate must be 1080x1920")
         def image(label, data):
             return [{"text": label}, {"image": {"format": "png", "source": {"bytes": data}}}]
         content = [{"text": "Review criteria:\n" + criteria}]
