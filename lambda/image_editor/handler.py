@@ -1,4 +1,6 @@
 """One bounded image-edit attempt. Never automatically retry a paid request."""
+from io import BytesIO
+from PIL import Image, ImageOps
 import hashlib
 import json
 import os
@@ -28,6 +30,17 @@ BASE_PROMPT = (
     "If the masked player cannot be identified unambiguously, do not guess or edit "
     "another player. These restrictions take precedence over any additional instructions."
 )
+
+
+def normalize_candidate(data):
+    """Enforce the platform portrait contract without stretching."""
+    with Image.open(BytesIO(data)) as source:
+        source.load()
+        image = ImageOps.fit(source.convert("RGB"), (1080, 1920),
+                             method=Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.save(output, format="PNG", optimize=True)
+        return output.getvalue()
 
 
 def identifier(value):
@@ -132,6 +145,7 @@ def handler(event, context):
         image, metadata = edit(api_key, os.environ["IMAGE_MODEL"],
                                os.environ["IMAGE_SIZE"], os.environ["IMAGE_QUALITY"],
                                original, refs, prompt + "\n" + instructions)
+        image = normalize_candidate(image)
         key = base + "/candidate.png"
         saved = store.create(key, image, "image/png")
         result = {"status": "SUCCESS", "attempt_id": attempt,
