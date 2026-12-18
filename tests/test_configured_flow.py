@@ -18,7 +18,7 @@ from functools import lru_cache
 @lru_cache(maxsize=128)
 def fake_png(data=b''):
     output = io.BytesIO()
-    size = (1024, 1536) if data == b"output" else (1080, 1920)
+    size = (1152, 2048) if data == b"output" else (1080, 1920)
     Image.new("RGB", size, tuple(hashlib.sha256(data).digest()[:3])).save(output, format="PNG")
     return output.getvalue()
 
@@ -46,7 +46,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         def edit(key, model, size, quality, original, refs, prompt):
             self.edits.append((original, refs, prompt))
             self.timeline.append('generate')
-            return fake_png(b"output"), {"width": 1024, "height": 1536}
+            return fake_png(b"output"), {"width": 1152, "height": 2048}
 
         class Storage:
             def __init__(inner, client, bucket):
@@ -117,7 +117,7 @@ class ConfiguredFlowTests(unittest.TestCase):
         patch.dict(os.environ, {
             "WORKSPACE_BUCKET": "fake", "WORKSPACE_REGION": "us-east-1",
             "GATEWAY_URL": "fake", "OPENAI_SECRET_ID": "fake",
-            "IMAGE_MODEL": "fake", "IMAGE_SIZE": "1024x1536", "IMAGE_QUALITY": "medium", "CLAUDE_MODEL_ID": "test-claude"
+            "IMAGE_MODEL": "fake", "IMAGE_SIZE": "1152x2048", "IMAGE_QUALITY": "medium", "CLAUDE_MODEL_ID": "test-claude"
         }).start()
         self.handler = load_module("test_image_handler", "lambda/image_editor/handler.py")
         self.runtime = load_module("test_agent_runtime", "agent/runtime.py")
@@ -134,6 +134,12 @@ class ConfiguredFlowTests(unittest.TestCase):
         with Image.open(io.BytesIO(data)) as image:
             self.assertEqual(image.size, (1080, 1920))
             self.assertEqual(image.format, "PNG")
+
+    def test_reject_non_portrait_ratio(self):
+        output = io.BytesIO()
+        Image.new("RGB", (1024, 1536)).save(output, format="PNG")
+        with self.assertRaises(ValueError):
+            self.handler.normalize_candidate(output.getvalue())
 
     def setup_run(self, sport, scenario):
         self.scenario = storage_id(sport, scenario)
